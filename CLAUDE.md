@@ -120,6 +120,70 @@ active (phase 1 logs), popup visible over the AA video layer.
 `tools/xref.py LIB.so [REGEX]` maps every PIC string reference to its function,
 which is the fastest way to find the code behind a log or UI message.
 
+## Phase 1 results (run 1, analysed 2026-11-20)
+
+Raw output: `usb/results/aa_diag_19700101_000009/` (gitignored: phone names, BT
+addresses). Items marked "rootfs" come from `extracted/fs`, not the logs.
+
+1. **Partial run.** `STARTED`: `started Thu Jan  1 00:00:09 UTC 1970`. The stick
+   was in at power-on, so the script ran 9 s after boot. The clock is unset (1970),
+   so log times are seconds since boot. `DONE` and `ps_end.txt` are missing, which
+   means the 20-minute loop never finished (power cut or stick pulled). The static
+   snapshot worked. `logcat_snapshot.txt`, `logcat_live.txt` and `service_list.txt`
+   contain only `error while loading shared libraries: liblog.so ...`, and
+   `getprop.txt` the same for `libcutils.so`. The mdev hotplug environment has no
+   `LD_LIBRARY_PATH`, and all SDK tool libraries are in `/usr/local/lib`. **USB
+   scripts must export the init `LD_LIBRARY_PATH` (item 4) before calling
+   `logcat`, `getprop`, `setprop` or `service`.** The stick is at `/tmp/sp/mnt/sda1`.
+2. **Second phone: unanswered.** No logcat was captured, and the 9 s snapshot came
+   before any phone connected. At that point `aa_manager_service`,
+   `bluetooth_server`, 2× `gocsdk`, `hostapd /media/flash/nvm/softap.conf` and
+   `udhcpd` (wlan0) were already running. Needs a re-run with the fix above.
+3. **Boot race: unanswered** for the same reason. With the stick in at power-on,
+   the live capture covers the boot race.
+4. **Launcher.** pid 717, cmdline `/application/bin/Launcher --dfb:no-layers-clear`
+   = init service **`ncLauncher`**. `/sbin/start_touchcali.sh` starts it with
+   `setprop ro.start.ncLauncher 1` (non-r-type touch panel). `Launcher` (same
+   binary, no argument) is used only right after touch calibration. `tdLauncher`
+   is unused. All three are `disabled oneshot` (rootfs), so init will not respawn
+   a killed Launcher. Restart with `setprop ctl.stop ncLauncher` and
+   `setprop ctl.start ncLauncher` (init handles `ctl.*`; untested).
+   - **Environment** (`launcher_env_717.txt`) = `init.environ.rc` +
+     `init.gui.rc` + the service's `SDK_*_START`. It starts with
+     `LD_LIBRARY_PATH=/media/flash/nvm/lib:/lib:/usr/lib:/usr/local/lib:/usr/local/qt/lib:...`
+     and `PATH=/media/flash/nvm/bin:...`. Both nvm dirs are absent: a built-in
+     override that would persist across reboots.
+   - **Mounts.** There is one mount namespace and no chroot: rootfs symlinks
+     `/application`, `/usr/local`, `/media` and `/mnt` into `/tmp/sp/`.
+     - `/tmp/sp/application`: squashfs ro on `/dev/blockrom11`.
+     - `/tmp/sp/usr/local`: squashfs ro on `/dev/blockrom10`.
+     - nvm: yaffs2 rw on `/dev/mtdblock12`, 5.7 MB free.
+     - stick: vfat, not noexec.
+   - **Patch targets.** The maps show the Launcher loads
+     `application/lib/module/libandroidautomodule.so`,
+     `.../activity/default/libhomelauncher.so`, `.../activity/libdevice.so`,
+     `.../libcomviews.so.1.0.0` and `usr/local/lib/libspandroidauto.so.4.1.7`.
+   - **Patch method:** `mount -o bind <stick>/X.so /tmp/sp/application/lib/.../X.so`
+     (gone at reboot), then stop and start `ncLauncher`. The watchdog is fed by a
+     separate `sp_wd_usr -t 11`, not by the Launcher.
+5. **Properties and settings.** `getprop` failed (item 1). From the rootfs:
+   - Android-style init with the property area at `/dev/__properties__`.
+     `setprop` goes through `/dev/socket/property_service`, which `libcutils`
+     opens directly, so the tools work outside init.
+   - `default.prop`: `ro.debuggable=1`, `ro.main.storage=nand`.
+   - Boot stages: `ro.sdkstep0/1.start`, `ro.sdklate.start`,
+     `ro.systemstartup.done`. Optional servers start with `<svc>.start=1`, for
+     example `aaserver.start` → `aa_manager_service`.
+   - **App settings:** `libsysset` `DataSaveControl` writes QSettings INI files
+     under `/media/flash/nvm/Sunplus/`. `SETUPMENU.ini` (709 B) is
+     `read/saveSettingData`, the `SetupStrIdConst::*` keys, also read by the AA
+     module. `PluginsInfo.ini` (4.3 KB) holds per-plugin state. `ResumeInfo`,
+     `HomeInfo`, `spFactory`, `spTouchConfig` and `spPhysical` are not created yet.
+   - Other nvm files: `goc/` (`bt_conf.ini`, `sc_db.db`, `libGbtsDriver.so`),
+     `as_server/*.xml`, `phoneBook.xml`, `peer_devices.txt` (empty; networkmanager
+     `PEER_DEV_STORE_FILE`), `udhcpd_wlan0.leases`, and `log.cfg` (same size as
+     `log_default.cfg`, UART only). No `btDefSetting.json` yet.
+
 ## Tooling on this machine
 
 The tools need `readelf`, `nm`, `llvm-objdump`, `7z` and Python 3. On the Linux

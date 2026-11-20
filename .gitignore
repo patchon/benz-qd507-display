@@ -9,3 +9,6 @@ extracted/
 .DS_Store
 ._*
 __pycache__/
+
+# Logs collected on the display: phone names and Bluetooth addresses
+usb/results/
