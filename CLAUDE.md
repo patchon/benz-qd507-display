@@ -7,8 +7,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Not a source tree. It holds a vendor firmware release for an automotive display
 (QD507, Mercedes-Benz in-cell panel, "S7" variant, QA build, 2026-02-05, v2.0.65),
 originally shipped as `QD507-Benz-incell-S7-QA-2026.02.05-v2.0.65.zip`. There is
-nothing to build, lint or test. Work here is firmware analysis and patching:
-unpacking and inspecting the images, and USB scripts that run on the display.
+nothing to build. Work here is firmware analysis and patching: unpacking and
+inspecting the images, and USB scripts that run on the display. Test a USB script
+with its `test_*.sh` next to it (e.g. `sh usb/phase1-diag/test_gemn_auto.sh`: runs
+it in a bare mdev-like environment against stub SDK tools) and lint with
+`shellcheck -s sh`.
 
 The git repo holds only our own work (`CLAUDE.md`, `tools/`, `usb/`). The two
 `.BIN` images and `extracted/` are gitignored: on a fresh clone, copy
@@ -100,8 +103,12 @@ as nothing is active: flag `this+0x9e` (AutoActiveWifiAA, default 1, no UI sets 
 from the root of any inserted USB stick as root, with no arguments (derive the
 stick path from `$0`), and logs to `log_mdevscr_usb.txt` on the stick. Needs a
 partitioned FAT/exFAT stick (DEVTYPE=partition, ACTION=add). It runs inside the
-hotplug handler, so do the work in a background subshell and exit at once.
-Scripts live in `usb/` (`usb/phase1-diag/` = read-only log collection).
+hotplug handler, so do the work in a background subshell and exit at once. The
+hotplug environment has no `LD_LIBRARY_PATH`: export init's value before calling
+SDK tools (see `usb/phase1-diag/gemn_auto.sh`).
+Scripts live in `usb/`. `usb/phase1-diag/` is log collection, read-only unless the
+stick also holds a file named `restart_launcher`. That file opts in to one
+Launcher restart test and is renamed to `.done` first.
 Logging: default config sends logs to UART only; AA service, `libspandroidauto`
 (inside Launcher) and BT service log to logcat (`/usr/local/bin/logcat`), but the
 Qt modules' qDebug goes to the console, not logcat.
@@ -138,7 +145,9 @@ addresses). Items marked "rootfs" come from `extracted/fs`, not the logs.
 2. **Second phone: unanswered.** No logcat was captured, and the 9 s snapshot came
    before any phone connected. At that point `aa_manager_service`,
    `bluetooth_server`, 2× `gocsdk`, `hostapd /media/flash/nvm/softap.conf` and
-   `udhcpd` (wlan0) were already running. Needs a re-run with the fix above.
+   `udhcpd` (wlan0) were already running. Needs a re-run. `gemn_auto.sh` now
+   exports `LD_LIBRARY_PATH` and polls SoftAP stations (`net_live.txt`) and
+   dmesg every minute.
 3. **Boot race: unanswered** for the same reason. With the stick in at power-on,
    the live capture covers the boot race.
 4. **Launcher.** pid 717, cmdline `/application/bin/Launcher --dfb:no-layers-clear`
@@ -146,8 +155,22 @@ addresses). Items marked "rootfs" come from `extracted/fs`, not the logs.
    `setprop ro.start.ncLauncher 1` (non-r-type touch panel). `Launcher` (same
    binary, no argument) is used only right after touch calibration. `tdLauncher`
    is unused. All three are `disabled oneshot` (rootfs), so init will not respawn
-   a killed Launcher. Restart with `setprop ctl.stop ncLauncher` and
-   `setprop ctl.start ncLauncher` (init handles `ctl.*`; untested).
+   a killed Launcher.
+   - **devicewatcher reboots the display without a Launcher.** The init service
+     `devicewatcher` (`spsdk/bin/devicewatcher`, disassembled) sleeps 20 s, then
+     every 5 s runs `system("pgrep Launcher>/dev/null")`. If that fails, it
+     sleeps 1 s and calls `reboot`. BusyBox 1.29.3 `pgrep` matches `argv[0]`.
+     So a bare stop/start of `ncLauncher` reboots the display.
+   - **Restart method:** `restart_test` in `usb/phase1-diag/gemn_auto.sh`.
+     1. Keep the placeholder `/tmp/aa_patch/Launcher/sleep 600` (a symlink to
+        busybox) alive, and check that `pgrep Launcher` lists it.
+     2. Stop the old Launcher.
+     3. Start the new one directly, with the old one's environment and argv
+        (from `/proc`), so its console output goes to a file.
+     4. Kill the placeholder 5 s later. If the new Launcher then dies,
+        devicewatcher reboots the display, which is a free recovery.
+   - `libspandroidauto` runs inside the Launcher, so a restart ends the AA
+     session and the phone has to reconnect.
    - **Environment** (`launcher_env_717.txt`) = `init.environ.rc` +
      `init.gui.rc` + the service's `SDK_*_START`. It starts with
      `LD_LIBRARY_PATH=/media/flash/nvm/lib:/lib:/usr/lib:/usr/local/lib:/usr/local/qt/lib:...`
@@ -163,9 +186,13 @@ addresses). Items marked "rootfs" come from `extracted/fs`, not the logs.
      `application/lib/module/libandroidautomodule.so`,
      `.../activity/default/libhomelauncher.so`, `.../activity/libdevice.so`,
      `.../libcomviews.so.1.0.0` and `usr/local/lib/libspandroidauto.so.4.1.7`.
-   - **Patch method:** `mount -o bind <stick>/X.so /tmp/sp/application/lib/.../X.so`
-     (gone at reboot), then stop and start `ncLauncher`. The watchdog is fed by a
-     separate `sp_wd_usr -t 11`, not by the Launcher.
+   - **Patch method:** copy `X.so` to `/tmp/aa_patch/` (tmpfs, so pulling the
+     stick cannot crash the Launcher), then
+     `mount -o bind /tmp/aa_patch/X.so /tmp/sp/application/lib/.../X.so` (gone at
+     reboot), then restart as above. Proof that it worked: in the new Launcher's
+     maps, the library's device changes from `102:0b` (blockrom11) to tmpfs
+     `00:xx`. The hardware watchdog is fed by a separate `sp_wd_usr -t 11`, not
+     by the Launcher.
 5. **Properties and settings.** `getprop` failed (item 1). From the rootfs:
    - Android-style init with the property area at `/dev/__properties__`.
      `setprop` goes through `/dev/socket/property_service`, which `libcutils`
@@ -183,6 +210,43 @@ addresses). Items marked "rootfs" come from `extracted/fs`, not the logs.
      `as_server/*.xml`, `phoneBook.xml`, `peer_devices.txt` (empty; networkmanager
      `PEER_DEV_STORE_FILE`), `udhcpd_wlan0.leases`, and `log.cfg` (same size as
      `log_default.cfg`, UART only). No `btDefSetting.json` yet.
+
+## Restart test results (run 2, one phone, analysed 2026-11-20)
+
+Raw output: `usb/results/aa_diag_run{1,2}_19700101_000009/` (gitignored). The run
+was with one newly paired phone. Logcat, getprop and `service list` all worked.
+
+- **Boot connect (uptime):**
+  - 9.7 s: BT RFCOMM, then the `[AAS][AndroidAutoBTService]` version
+    exchange; it sends SSID/BSSID/password over RFCOMM.
+  - 11.0 s: the phone joins the SoftAP (hostapd event 10).
+  - 12.2 s: TCP to 192.168.0.1:8765, `aa source connected`, and
+    `aa_accessory_service` is spawned for the session (`switchDevice ...`).
+  - About 2.5 s from RFCOMM to AA. `activate failed:switching[...]` appears at
+    every boot and is harmless.
+- **Patch loop proven.**
+  - Both bind mounts took effect: the new Launcher maps the libraries from tmpfs
+    `00:0e`.
+  - devicewatcher did not reboot during the swap: old pid stopped at 193 s,
+    new one started at 194 s.
+  - The new Launcher ran the home screen, and its console capture
+    (`launcher_console.txt`) holds the Qt modules' qDebug, e.g. `[HomeView]`
+    and `[AndroidAutoModuleImpl]`.
+- **AA did not come back after the restart.**
+  - `aa_accessory_service` (the per-session process holding the phone's TCP
+    session) survived. It logged `client died,pid[...]`, then
+    `send notify fail:notifier missing!!!` on every event.
+  - The new Launcher never re-sent `bindTo service:[androidauto.accessory]`, and
+    tapping AA gave `aa is not connected` / `take activation source fail!`.
+  - BT came back by itself. A phone BT toggle produced a new RFCOMM and the
+    version exchange, but `aa_manager_service` stopped there: no Wi-Fi info, no
+    start. It probably still saw the old session as active.
+  - Phone Wi-Fi toggle: hostapd event 11 (disconnect), then nothing.
+  - A power cycle restored everything (run 2: AA at 11 s).
+- **`aacmd`** (`/usr/local/bin/aacmd`) is a CLI for `aa_manager_service`:
+  `--getDeviceList`, `--active <type> <name> <id>`, `--AAstop`, `--AAstart`,
+  `--sendVideoFocus`, and more. It can end the session before a restart, and
+  can list or switch devices from a shell without any UI patch.
 
 ## Tooling on this machine
 
