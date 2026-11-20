@@ -164,10 +164,12 @@ addresses). Items marked "rootfs" come from `extracted/fs`, not the logs.
    - **Restart method:** `restart_test` in `usb/phase1-diag/gemn_auto.sh`.
      1. Keep the placeholder `/tmp/aa_patch/Launcher/sleep 600` (a symlink to
         busybox) alive, and check that `pgrep Launcher` lists it.
-     2. Stop the old Launcher.
-     3. Start the new one directly, with the old one's environment and argv
+     2. End the AA session with `aacmd --AAstop`. Otherwise
+        `aa_accessory_service` outlives the Launcher and the phone hangs (run 2).
+     3. Stop the old Launcher.
+     4. Start the new one directly, with the old one's environment and argv
         (from `/proc`), so its console output goes to a file.
-     4. Kill the placeholder 5 s later. If the new Launcher then dies,
+     5. Kill the placeholder 5 s later. If the new Launcher then dies,
         devicewatcher reboots the display, which is a free recovery.
    - `libspandroidauto` runs inside the Launcher, so a restart ends the AA
      session and the phone has to reconnect.
@@ -246,7 +248,10 @@ was with one newly paired phone. Logcat, getprop and `service list` all worked.
 - **`aacmd`** (`/usr/local/bin/aacmd`) is a CLI for `aa_manager_service`:
   `--getDeviceList`, `--active <type> <name> <id>`, `--AAstop`, `--AAstart`,
   `--sendVideoFocus`, and more. It can end the session before a restart, and
-  can list or switch devices from a shell without any UI patch.
+  can list or switch devices from a shell without any UI patch. `gemn_auto.sh`
+  logs `--getDeviceList` every minute and around the restart
+  (`aa_devices.txt`). `--AAstop` in the restart test is not yet verified to
+  bring AA back.
 
 ## Tooling on this machine
 

@@ -94,6 +94,18 @@ check "bind_copy: binds the copy over the original" \
 	test "$(cat "$U/mount.args" 2>/dev/null)" = "-o bind $U/patch/libx.so $U/app/libx.so"
 unset -f mount
 
+mkdir -p "$U/sdk" "$U/out"
+printf '#!/bin/sh\necho "stub aacmd $*"\n' > "$U/sdk/aacmd"
+chmod +x "$U/sdk/aacmd"
+# shellcheck disable=SC2034 # read by the sourced functions
+SDKBIN=$U/sdk
+OUT=$U/out
+aa_devices "before restart"
+check "aa_devices: labels the snapshot" grep -q '^=== before restart uptime=' "$U/out/aa_devices.txt"
+check "aa_devices: records aacmd --getDeviceList" grep -qx 'stub aacmd --getDeviceList' "$U/out/aa_devices.txt"
+stop_aa_session "$U/out/stop.log"
+check "stop_aa_session: runs aacmd --AAstop" grep -qx 'stub aacmd --AAstop' "$U/out/stop.log"
+
 h=$(hold_launcher_name "$U/hold" "$(command -v sleep)")
 sleep 1
 check "hold_launcher_name: runs with Launcher in argv[0]" args_of_has "$h" '/Launcher/sleep 600'
@@ -129,6 +141,7 @@ echo $$ > '"$WORK"'/logcat.pid; echo "stub logcat live"; exec sleep 600; fi'
 stub getprop 'echo "[init.svc.ncLauncher]: [running]"'
 stub service 'echo "Found 1 services:"'
 stub hostapd_cli 'echo "stub station $*"'
+stub aacmd 'echo "stub aacmd $*"'
 
 env -i HOME=/ PATH=/sbin:/bin:/usr/sbin:/usr/bin ACTION=add DEVTYPE=partition \
 	SDKBIN="$SDK" CAPTURE_SECONDS=2 TICK_SECONDS=1 RESTART_AT_SECONDS=0 \
@@ -168,6 +181,7 @@ check "heartbeat records uptime" has heartbeat.txt "$UPTIME"
 check "Wi-Fi stations captured" has net_live.txt 'stub station -i wlan0 all_sta'
 check "Wi-Fi snapshot stamped" has net_live.txt "=== $UPTIME"
 check "kernel log snapshot stamped" has dmesg_live.txt "=== $UPTIME"
+check "AA device list captured" has aa_devices.txt 'stub aacmd --getDeviceList'
 check "getprop captured at the end" has getprop_end.txt 'init.svc.ncLauncher'
 check "restart flag consumed" test -e "$STICK/restart_launcher.done" -a ! -e "$STICK/restart_launcher"
 check "restart test skipped without a Launcher" has restart.txt 'skipped'

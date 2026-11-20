@@ -4,14 +4,16 @@
 # The display runs /gemn_auto.sh from the root of any inserted USB stick
 # (rootfs/etc/usb_action_8368-U). By default this script only READS from the
 # display and writes to the stick: system info, a logcat snapshot, then a live
-# logcat capture for 20 minutes with Wi-Fi stations and dmesg polled every
-# minute (hostapd_cli only opens a short-lived client socket on tmpfs).
+# logcat capture for 20 minutes with Wi-Fi stations, dmesg and the AA device
+# list (aacmd --getDeviceList) polled every minute (hostapd_cli only opens a
+# short-lived client socket on tmpfs).
 #
 # Opt-in restart test: if the stick also holds a file named restart_launcher,
-# then 3 minutes in the script restarts the Launcher once, with unchanged
-# copies of the libraries a patch would replace bind-mounted from /tmp and its
-# console output saved to launcher_console.txt (see restart_test). Nothing
-# persists: a power cycle undoes it.
+# then 3 minutes in the script ends the AA session (aacmd --AAstop) and
+# restarts the Launcher once, with unchanged copies of the libraries a patch
+# would replace bind-mounted from /tmp and its console output saved to
+# launcher_console.txt (see restart_test). Nothing persists: a power cycle
+# undoes it.
 #
 # Insert the stick before power-on: the script then starts ~9 s after boot and
 # the capture covers which phone connects first. The clock reads 1970 until
@@ -49,6 +51,20 @@ snapshot_live() {
 	{ echo "=== $(stamp)"; cat /proc/net/arp; "$SDKBIN"/hostapd_cli -i wlan0 all_sta; } \
 		>> "$OUT/net_live.txt" 2>&1
 	{ echo "=== $(stamp)"; dmesg; } >> "$OUT/dmesg_live.txt" 2>&1
+	aa_devices minute
+}
+
+# aa_devices LABEL: append aa_manager_service's view of the AA devices
+# (online, active) to aa_devices.txt
+aa_devices() {
+	{ echo "=== $1 $(stamp)"; "$SDKBIN"/aacmd --getDeviceList; } >> "$OUT/aa_devices.txt" 2>&1
+}
+
+# stop_aa_session LOG: end the current AA session so the phone reconnects to
+# the next Launcher. Run 2 showed that otherwise aa_accessory_service outlives
+# the Launcher and the phone hangs on "connecting".
+stop_aa_session() {
+	"$SDKBIN"/aacmd --AAstop >> "$1" 2>&1
 }
 
 # take_flag FILE: true if FILE exists, after renaming it to FILE.done, so a
@@ -110,9 +126,10 @@ hold_launcher_name() {
 }
 
 # The patch loop, once and with unchanged libraries: bind-mount copies over
-# PATCH_LIBS, restart the Launcher with its own environment and argv, and
-# record in restart.txt whether the new process mapped the copies. Bails out
-# before touching the Launcher if devicewatcher would not see the placeholder.
+# PATCH_LIBS, end the AA session, restart the Launcher with its own
+# environment and argv, and record in restart.txt whether the new process
+# mapped the copies. Bails out before touching AA or the Launcher if
+# devicewatcher would not see the placeholder.
 restart_test() {
 	log=$OUT/restart.txt
 	echo "restart test $(stamp)" >> "$log"
@@ -138,6 +155,11 @@ restart_test() {
 		kill "$hold" 2>/dev/null
 		return
 	fi
+	aa_devices "before AAstop"
+	echo "aacmd --AAstop $(stamp)" >> "$log"
+	stop_aa_session "$log"
+	sleep 3
+	aa_devices "after AAstop"
 	echo "stopping Launcher $pid $(stamp)" >> "$log"
 	if ! stop_pid "$pid" 10; then
 		echo "Launcher $pid did not stop: not starting a second one" >> "$log"
@@ -152,6 +174,7 @@ restart_test() {
 	sleep 25
 	if kill -0 "$new" 2>/dev/null; then
 		cat /proc/"$new"/maps > "$OUT/launcher_maps_restarted_$new.txt"
+		aa_devices "30 s after restart"
 		echo "Launcher $new alive after 30 s; library mappings (device 00:xx = copy):" >> "$log"
 		grep -E 'libandroidautomodule|libhomelauncher' "$OUT/launcher_maps_restarted_$new.txt" \
 			| grep ' r-xp ' >> "$log"
