@@ -1,0 +1,11 @@
+# Vendor firmware images and everything unpacked from them: large, proprietary,
+# and reproducible from the release zip (see CLAUDE.md "Extraction").
+*.BIN
+*.bin
+*.zip
+extracted/
+
+# macOS / editor clutter
+.DS_Store
+._*
+__pycache__/
