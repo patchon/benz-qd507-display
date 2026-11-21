@@ -124,6 +124,8 @@ check "parcel_word: first word" \
 	test "$(echo "Result: Parcel(00000002 00000000   '........')" | parcel_word 1)" = 2
 check "parcel_word: second word" \
 	test "$(echo "Result: Parcel(00000002 0000000f   '........')" | parcel_word 2)" = 15
+printf "Result: Parcel(\n  0x00000000: 00000002 00000000 '........')\n" > "$U/multiline"
+check "parcel_word: multi-line reply with offsets" test "$(parcel_word 1 < "$U/multiline")" = 2
 check "parcel_word: nothing for an error reply" \
 	test -z "$(echo 'Result: Parcel(Error: 0xffffffb6 "Not a data message")' | parcel_word 1)"
 
@@ -153,6 +155,8 @@ check "bt_state: calls getConnectionState (17) with the encoded address" \
 check "bt_connect: prints the return code" test "$(bt_connect 01:02:03:04:05:06 0)" = 0
 check "bt_connect: calls connect (15) with the encoded address" \
 	test "$(tail -n 1 "$U/service.args")" = "call spbluetooth 15 i32 67305985 i32 1541 i32 0"
+check "bt_call: keeps the raw reply in binder_calls.txt" \
+	grep -q "^15 01:02:03:04:05:06 0: Result: Parcel(00000000" "$OUT/binder_calls.txt"
 
 check "second_phone: the paired phone that is not connected" \
 	test "$(printf 'aa 2\nbb 0\n' | second_phone)" = bb
@@ -160,11 +164,14 @@ check "second_phone: nothing when both are connected" test -z "$(printf 'aa 2\nb
 check "second_phone: nothing when none is connected" test -z "$(printf 'aa 0\nbb 0\n' | second_phone)"
 check "second_phone: nothing when states are unknown" test -z "$(printf 'aa \nbb \n' | second_phone)"
 
-# On the display the session process has an empty cmdline and shows as
-# {aa_accessory_se}: only busybox pgrep without -f (argv[0], else comm) finds it
-pgrep() { [ "$#" = 1 ] && [ "$1" = aa_accessory ] && echo 4242; }
-check "aa_session_pids: matches the process name, not the cmdline" test "$(aa_session_pids)" = 4242
-unset -f pgrep
+# On the display the session process's cmdline is all NUL bytes (ps shows
+# {aa_accessory_se}), so only its comm identifies it
+mkdir -p "$U/proc/123" "$U/proc/124" "$U/proc/125"
+echo "aa_accessory_se" > "$U/proc/123/comm"
+printf '\0\0\0\0' > "$U/proc/123/cmdline"
+echo "aa_manager_serv" > "$U/proc/124/comm"
+echo "sh" > "$U/proc/125/comm"
+check "aa_session_pids: finds the session process by its comm" test "$(aa_session_pids "$U/proc")" = 123
 
 h=$(hold_launcher_name "$U/hold" "$(command -v sleep)")
 sleep 1
@@ -259,8 +266,9 @@ check "Bluetooth state includes the other phone" has bt_state.txt '^02:66:77:08:
 check "second phone flag consumed" \
 	test -e "$STICK/connect_second_phone.done" -a ! -e "$STICK/connect_second_phone"
 check "second phone test picks the disconnected phone" has second_phone.txt '^connect 02:66:77:08:99:aa'
-check "second phone connect sent over binder" \
-	grep -qx 'call spbluetooth 15 i32 142042626 i32 43673 i32 0' "$WORK/service.calls"
+# the profile order the display's own device list used in run 7 (A2DP, HFP, 3)
+check "second phone connected like the device list does (profiles 2, 0, 3)" \
+	test "$(grep ' 15 i32 142042626 i32 43673 ' "$WORK/service.calls" | sed 's/.* //' | tr '\n' ' ')" = "2 0 3 "
 check "getprop captured at the end" has getprop_end.txt 'init.svc.ncLauncher'
 check "restart flag consumed" test -e "$STICK/restart_launcher.done" -a ! -e "$STICK/restart_launcher"
 check "restart test skipped without a Launcher" has restart.txt 'skipped'

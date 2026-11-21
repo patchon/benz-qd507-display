@@ -95,11 +95,12 @@ addr_i32s() {
 }
 
 # parcel_word N: word N of a "Result: Parcel(00000002 00000000 '...')" reply
-# on stdin, in decimal; nothing for an error reply
+# on stdin (or the multi-line form with "0x00000000: " offsets), in decimal;
+# nothing for an error reply
 parcel_word() {
 	n=$1
 	# shellcheck disable=SC2046 # split the reply into words
-	set -- $(sed -n 's/.*Parcel(\([0-9a-f ]*\).*/\1/p')
+	set -- $(sed -n "/Parcel(Error/q; s/.*Parcel(//; s/^ *0x[0-9a-f]*: //; s/'.*//; /^[0-9a-f ]*\$/p")
 	[ "$n" -le "$#" ] || return 0
 	shift $((n - 1))
 	case $1 in
@@ -114,8 +115,11 @@ parcel_word() {
 bt_call() {
 	(
 		# shellcheck disable=SC2046 # addr_i32s prints two words
-		set -- "$1" $(addr_i32s "$2") "$3"
-		"$SDKBIN"/service call spbluetooth "$1" i32 "$2" i32 "$3" i32 "$4" 2>&1 | parcel_word 1
+		set -- "$1" "$2" "$3" $(addr_i32s "$2")
+		reply=$("$SDKBIN"/service call spbluetooth "$1" i32 "$4" i32 "$5" i32 "$3" 2>&1)
+		# raw replies, in case the parsing below ever disagrees with the device
+		echo "$1 $2 $3: $reply" >> "$OUT/binder_calls.txt"
+		echo "$reply" | parcel_word 1
 	)
 }
 
@@ -152,14 +156,20 @@ second_phone() {
 	if [ "$up" -eq 1 ] && [ -n "$down" ]; then echo "$down"; fi
 }
 
-# aa_session_pids: the per-session aa_accessory_service process(es). Their
-# cmdline is empty ({aa_accessory_se} in ps), so pgrep -f finds nothing;
-# busybox pgrep without -f falls back to the process name.
-aa_session_pids() { pgrep aa_accessory; }
+# aa_session_pids [PROC]: the per-session aa_accessory_service process(es).
+# Their cmdline is all NUL bytes ({aa_accessory_se} in ps): pgrep -f sees
+# nothing and busybox 1.29 pgrep matches an empty argv[0], so read the
+# process name (comm) from /proc instead.
+aa_session_pids() {
+	for d in "${1:-/proc}"/[0-9]*; do
+		{ read -r comm < "$d/comm"; } 2>/dev/null || continue
+		case $comm in aa_accessory*) echo "${d##*/}" ;; esac
+	done
+}
 
 # The two-phone scenario without touching a phone: while one phone runs AA,
-# connect the other one (HFP, as the display's auto-connect does) and record
-# whether it comes up. The display's auto-connect stops after the first phone,
+# connect the other one with the calls the display's own device list made in
+# run 7 (profiles 2, 0, 3; phone B then tried AA) and record whether it comes up. The display's auto-connect stops after the first phone,
 # so in run 5 the second phone never connected on its own.
 second_phone_test() {
 	log=$OUT/second_phone.txt
@@ -173,7 +183,9 @@ second_phone_test() {
 		echo "need one connected phone (hfp state 2) and one that is not: skipped" >> "$log"
 		return
 	fi
-	echo "connect $target hfp $(stamp) ret=$(bt_connect "$target" 0)" >> "$log"
+	for profile in 2 0 3; do
+		echo "connect $target profile $profile $(stamp) ret=$(bt_connect "$target" "$profile")" >> "$log"
+	done
 	for wait in 5 10 15 30; do
 		sleep "$wait"
 		echo "$(stamp) $target hfp=$(bt_state "$target" 0)" >> "$log"

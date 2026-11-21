@@ -291,12 +291,19 @@ long-time phone.
     `btSrv_getConnectionState(addr, profile)` (reply: state, ret).
   - States 0/1/2 = disconnected/connecting/connected. Profile 0 = HFP,
     2 = A2DP (from logs).
+  - Verified in the binaries: `spbt::BlueTooth::btSrv_getConnectionState`
+    logs `pstBtAddr` bytes in memory order (`ldrb [r4,#0]` is the first `%x`).
+    The `service` tool is AOSP's: it reads the descriptor
+    (`INTERFACE_TRANSACTION`), writes it with `writeInterfaceToken`, uses `atoi`
+    for `i32`, and prints with `Parcel::print`.
   - Below that, `libbt-ipc.so` drives `gocsdk` over `/dev/goc_serial`.
 - **Next run, hands-off:**
   - Start the car with both phones, touch nothing for 14 min, switch off.
   - `gemn_auto.sh` polls both phones' BT state every minute (`bt_state.txt`).
   - With the flag `connect_second_phone`, at 150 s it connects phone B over
-    binder while A runs AA (`second_phone.txt`).
+    binder while A runs AA (`second_phone.txt`). It uses profiles 2, 0, 3,
+    the order the display's own device list used in run 7. Every binder call's
+    raw reply goes to `binder_calls.txt`.
   - With `restart_launcher`, at 360 s it restarts the Launcher and ends the
     stale `aa_accessory_service`.
 
@@ -310,9 +317,10 @@ Raw output: `usb/results/aa_diag_run{7,8}_*`. Both runs reached `DONE` (13 min).
   programs are now shell/sed. `usb/test_busybox.sh` now runs the tests under
   BusyBox 1.29.3. With today's tests, the run 7 script fails there with the
   car's exact awk error.
-- **Session process:** `aa_accessory_service` has an empty cmdline (ps shows
-  `{aa_accessory_se}`), so `pgrep -f` misses it. Match it with `pgrep
-  aa_accessory` (BusyBox falls back to comm).
+- **Session process:** `aa_accessory_service`'s cmdline is all NUL bytes (ps
+  shows `{aa_accessory_se}`), so `pgrep -f` misses it. `aa_session_pids` reads
+  `/proc/*/comm` instead. That is certain, whereas `pgrep` on an empty argv[0]
+  cannot be reproduced off the device.
 - **Restart:** worked a third time. AA again did not come back, since the stale
   session was not stopped.
 - **Phone B over AA (run 7):**
