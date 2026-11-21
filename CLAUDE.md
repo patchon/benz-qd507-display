@@ -106,9 +106,10 @@ partitioned FAT/exFAT stick (DEVTYPE=partition, ACTION=add). It runs inside the
 hotplug handler, so do the work in a background subshell and exit at once. The
 hotplug environment has no `LD_LIBRARY_PATH`: export init's value before calling
 SDK tools (see `usb/phase1-diag/gemn_auto.sh`).
-Scripts live in `usb/`. `usb/phase1-diag/` is log collection, read-only unless the
-stick also holds a file named `restart_launcher`. That file opts in to one
-Launcher restart test and is renamed to `.done` first.
+Scripts live in `usb/`. `usb/phase1-diag/` is log collection, with read-only
+binder queries. It is read-only unless the stick holds a flag file:
+`connect_second_phone` or `restart_launcher`. Each flag opts in to one active
+step and is renamed to `.done` first.
 Logging: default config sends logs to UART only; AA service, `libspandroidauto`
 (inside Launcher) and BT service log to logcat (`/usr/local/bin/logcat`), but the
 Qt modules' qDebug goes to the console, not logcat.
@@ -164,13 +165,14 @@ addresses). Items marked "rootfs" come from `extracted/fs`, not the logs.
    - **Restart method:** `restart_test` in `usb/phase1-diag/gemn_auto.sh`.
      1. Keep the placeholder `/tmp/aa_patch/Launcher/sleep 600` (a symlink to
         busybox) alive, and check that `pgrep Launcher` lists it.
-     2. End the AA session with `aacmd --AAstop`. Otherwise
-        `aa_accessory_service` outlives the Launcher and the phone hangs (run 2).
-     3. Stop the old Launcher.
-     4. Start the new one directly, with the old one's environment and argv
+     2. Stop the old Launcher.
+     3. Start the new one directly, with the old one's environment and argv
         (from `/proc`), so its console output goes to a file.
-     5. Kill the placeholder 5 s later. If the new Launcher then dies,
+     4. Kill the placeholder 5 s later. If the new Launcher then dies,
         devicewatcher reboots the display, which is a free recovery.
+     5. Stop the old session's `aa_accessory_service`. Otherwise it outlives the
+        Launcher and the phone hangs on "connecting" (runs 2 and 5). Not yet
+        verified to bring AA back.
    - `libspandroidauto` runs inside the Launcher, so a restart ends the AA
      session and the phone has to reconnect.
    - **Environment** (`launcher_env_717.txt`) = `init.environ.rc` +
@@ -245,13 +247,54 @@ was with one newly paired phone. Logcat, getprop and `service list` all worked.
     start. It probably still saw the old session as active.
   - Phone Wi-Fi toggle: hostapd event 11 (disconnect), then nothing.
   - A power cycle restored everything (run 2: AA at 11 s).
-- **`aacmd`** (`/usr/local/bin/aacmd`) is a CLI for `aa_manager_service`:
-  `--getDeviceList`, `--active <type> <name> <id>`, `--AAstop`, `--AAstart`,
-  `--sendVideoFocus`, and more. It can end the session before a restart, and
-  can list or switch devices from a shell without any UI patch. `gemn_auto.sh`
-  logs `--getDeviceList` every minute and around the restart
-  (`aa_devices.txt`). `--AAstop` in the restart test is not yet verified to
-  bring AA back.
+- **`aacmd`** (`/usr/local/bin/aacmd`) is a CLI for `aa_manager_service`
+  (`--getDeviceList`, `--active`, `--AAstop`, ...), but **it segfaults on every
+  call** (run 5). It connects to `androidauto.manager`, then fails to bind the
+  `androidauto.accessory` sub-service (`no such sub service!!!`) even while a
+  session runs, and crashes. It is not usable as shipped.
+
+## Run 5 results (two phones, analysed 2026-11-21)
+
+Raw output: `usb/results/aa_diag_run{3..6}_*` (runs 3, 4 and 6 are brief ignition
+cycles). Phone A is the phone paired on 2026-11-20; phone B is the owner's
+long-time phone.
+
+- **Phone B never connected**, in any of the four boots: no ACL, no SoftAP
+  association, never offered to AA. The display's auto-connect
+  (`AutoConnConfig.AutoConnectDeviceNum` = 1) connects only the most recent
+  phone, then logs `Connect OK.So stop auto connect.`. Phone B has to connect by
+  itself, and toggling its Bluetooth did not reach the display.
+- **The restart worked again** (bind mounts from tmpfs, no reboot). AA did not
+  come back: `aacmd --AAstop` segfaulted, so the old session stayed (same as
+  run 2).
+- **Launcher console after the restart:**
+  - The AA module logged `attached ... wirelessDeviceBtMac`, then
+    `changeAADeviceConnectState`.
+  - Every AA-icon tap gave `showDeviceSelectDialog 3` and `4`.
+  - The BT-phone tile was refused with `Phone has already connected,can't into
+    "btphone"`.
+- **Bluetooth over binder** (`service call spbluetooth CODE ...`):
+  - The real client is `spbt::BpBlueToothImpl` in `libspbluetooth.so`. The
+    `BpBlueTooth` methods are stubs that only log "bt lib interface is
+    underfined".
+  - The server is `BnBlueTooth::onTransact` in `libbluetooth_service.so`:
+    `checkInterface`, then a `tbh` on code-2.
+  - The parcel is the 6 address bytes as raw `Parcel::read` (= two `i32`;
+    `service` uses `atoi`, so bytes >= 0x80 need a negative value), then
+    `i32` profile.
+  - Codes: 12 `btSrv_startAutoConnectionAddr(addr)`, 15
+    `btSrv_connect(addr, profile)` (reply: ret), 17
+    `btSrv_getConnectionState(addr, profile)` (reply: state, ret).
+  - States 0/1/2 = disconnected/connecting/connected. Profile 0 = HFP,
+    2 = A2DP (from logs).
+  - Below that, `libbt-ipc.so` drives `gocsdk` over `/dev/goc_serial`.
+- **Next run, hands-off:**
+  - Start the car with both phones, touch nothing for 14 min, switch off.
+  - `gemn_auto.sh` polls both phones' BT state every minute (`bt_state.txt`).
+  - With the flag `connect_second_phone`, at 150 s it connects phone B over
+    binder while A runs AA (`second_phone.txt`).
+  - With `restart_launcher`, at 360 s it restarts the Launcher and ends the
+    stale `aa_accessory_service`.
 
 ## Tooling on this machine
 

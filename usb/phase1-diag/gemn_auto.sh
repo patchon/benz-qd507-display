@@ -4,16 +4,21 @@
 # The display runs /gemn_auto.sh from the root of any inserted USB stick
 # (rootfs/etc/usb_action_8368-U). By default this script only READS from the
 # display and writes to the stick: system info, a logcat snapshot, then a live
-# logcat capture for 20 minutes with Wi-Fi stations, dmesg and the AA device
-# list (aacmd --getDeviceList) polled every minute (hostapd_cli only opens a
-# short-lived client socket on tmpfs).
+# logcat capture for 13 minutes with Wi-Fi stations, dmesg and the Bluetooth
+# state of every paired phone polled every minute (read-only binder queries;
+# hostapd_cli only opens a short-lived client socket on tmpfs).
 #
-# Opt-in restart test: if the stick also holds a file named restart_launcher,
-# then 3 minutes in the script ends the AA session (aacmd --AAstop) and
-# restarts the Launcher once, with unchanged copies of the libraries a patch
-# would replace bind-mounted from /tmp and its console output saved to
-# launcher_console.txt (see restart_test). Nothing persists: a power cycle
-# undoes it.
+# Opt-in steps, each run once and only if the stick holds its flag file
+# (renamed to .done first):
+#   connect_second_phone  2.5 min in: while one phone is connected, ask
+#                         bluetooth_server to connect the other paired phone
+#                         (second_phone_test)
+#   restart_launcher      6 min in: restart the Launcher with unchanged copies
+#                         of the libraries a patch would replace bind-mounted
+#                         from /tmp, its console output saved to
+#                         launcher_console.txt, then end the stale AA session
+#                         (restart_test)
+# Nothing persists: a power cycle undoes it.
 #
 # Insert the stick before power-on: the script then starts ~9 s after boot and
 # the capture covers which phone connects first. The clock reads 1970 until
@@ -27,9 +32,10 @@ USB="${0%/*}"
 # Defaults are the display's; test_gemn_auto.sh overrides them to run this
 # script against stub SDK tools with a short capture.
 SDKBIN="${SDKBIN:-/usr/local/bin}"
-CAPTURE_SECONDS="${CAPTURE_SECONDS:-1200}"
+CAPTURE_SECONDS="${CAPTURE_SECONDS:-780}"
 TICK_SECONDS="${TICK_SECONDS:-10}"
-RESTART_AT_SECONDS="${RESTART_AT_SECONDS:-180}"
+BT_CONNECT_AT_SECONDS="${BT_CONNECT_AT_SECONDS:-150}"
+RESTART_AT_SECONDS="${RESTART_AT_SECONDS:-360}"
 NET_EVERY_SECONDS=60
 # what the two-phone patch replaces: the AA module and the home screen
 PATCH_LIBS="/tmp/sp/application/lib/module/libandroidautomodule.so
@@ -51,20 +57,107 @@ snapshot_live() {
 	{ echo "=== $(stamp)"; cat /proc/net/arp; "$SDKBIN"/hostapd_cli -i wlan0 all_sta; } \
 		>> "$OUT/net_live.txt" 2>&1
 	{ echo "=== $(stamp)"; dmesg; } >> "$OUT/dmesg_live.txt" 2>&1
-	aa_devices minute
+	bt_states minute
 }
 
-# aa_devices LABEL: append aa_manager_service's view of the AA devices
-# (online, active) to aa_devices.txt
-aa_devices() {
-	{ echo "=== $1 $(stamp)"; "$SDKBIN"/aacmd --getDeviceList; } >> "$OUT/aa_devices.txt" 2>&1
+# bt_addrs LOG...: the paired phones, i.e. the addresses bluetooth_server
+# queries with btSrv_getConnectionState (not its own, logged by
+# btSrv_getLocalBtAddr); two hex digits per byte, sorted, unique
+bt_addrs() {
+	grep -h 'btSrv_getConnectionState' "$@" 2>/dev/null | grep -o 'pstBtAddr([0-9a-f:]*)' | awk -F'[(:)]' '
+		NF == 8 {
+			a = ""
+			for (i = 2; i <= 7; i++) a = a (i > 2 ? ":" : "") (length($i) == 1 ? "0" : "") $i
+			if (a != "ff:ff:ff:ff:ff:ff" && a != "00:00:00:00:00:00") print a
+		}' | sort -u
 }
 
-# stop_aa_session LOG: end the current AA session so the phone reconnects to
-# the next Launcher. Run 2 showed that otherwise aa_accessory_service outlives
-# the Launcher and the phone hangs on "connecting".
-stop_aa_session() {
-	"$SDKBIN"/aacmd --AAstop >> "$1" 2>&1
+# paired_phones: bt_addrs of this run's logcat, discovered on the first call
+# and then read from bt_addrs.txt, so addresses from our own queries can never
+# feed back into the list
+paired_phones() {
+	[ -s "$OUT/bt_addrs.txt" ] ||
+		bt_addrs "$OUT"/logcat_snapshot.txt "$OUT"/logcat_live.txt > "$OUT/bt_addrs.txt"
+	cat "$OUT/bt_addrs.txt"
+}
+
+# addr_i32s ADDR: the 6 address bytes as bluetooth_server reads them
+# (Parcel::read of 6 bytes, padded to 8), as the two signed decimal i32
+# arguments "service call" passes through atoi
+addr_i32s() {
+	(
+		IFS=:
+		# shellcheck disable=SC2086 # split the address on ':'
+		set -- $1
+		echo "$(( (0x$4 >= 128 ? 0x$4 - 256 : 0x$4) * 16777216 + 0x$3 * 65536 + 0x$2 * 256 + 0x$1 )) $(( 0x$6 * 256 + 0x$5 ))"
+	)
+}
+
+# parcel_word N: word N of a "Result: Parcel(00000002 00000000 '...')" reply
+# on stdin, in decimal; nothing for an error reply
+parcel_word() {
+	w=$(sed -n 's/.*Parcel(\([0-9a-f ]*\).*/\1/p' | awk -v n="$1" '
+		length($n) == 8 && $n ~ /^[0-9a-f]+$/ { print $n }')
+	[ -n "$w" ] && echo $((0x$w))
+}
+
+# bt_call CODE ADDR PROFILE: a bluetooth_server binder call taking
+# (_BTAddr*, BTProfileType) (BnBlueTooth::onTransact in
+# libbluetooth_service.so); prints the first word of the reply
+bt_call() {
+	(
+		# shellcheck disable=SC2046 # addr_i32s prints two words
+		set -- "$1" $(addr_i32s "$2") "$3"
+		"$SDKBIN"/service call spbluetooth "$1" i32 "$2" i32 "$3" i32 "$4" 2>&1 | parcel_word 1
+	)
+}
+
+# bt_state ADDR PROFILE: btSrv_getConnectionState (0 = disconnected,
+# 1 = connecting, 2 = connected); profile 0 = HFP, 2 = A2DP
+bt_state() { bt_call 17 "$1" "$2"; }
+
+# bt_connect ADDR PROFILE: btSrv_connect; prints its return code
+bt_connect() { bt_call 15 "$1" "$2"; }
+
+# bt_states LABEL: append HFP and A2DP state of every paired phone to
+# bt_state.txt
+bt_states() {
+	{
+		echo "=== $1 $(stamp)"
+		for a in $(paired_phones); do
+			echo "$a hfp=$(bt_state "$a" 0) a2dp=$(bt_state "$a" 2)"
+		done
+	} >> "$OUT/bt_state.txt" 2>&1
+}
+
+# second_phone: from "ADDR STATE" lines on stdin, the first phone that is
+# not connected, if exactly one phone is connected (state 2)
+second_phone() {
+	awk '$2 == 2 { up++ } $2 != "" && $2 != 2 && !down { down = $1 }
+		END { if (up == 1 && down) print down }'
+}
+
+# The two-phone scenario without touching a phone: while one phone runs AA,
+# connect the other one (HFP, as the display's auto-connect does) and record
+# whether it comes up. The display's auto-connect stops after the first phone,
+# so in run 5 the second phone never connected on its own.
+second_phone_test() {
+	log=$OUT/second_phone.txt
+	echo "second phone test $(stamp)" >> "$log"
+	states=$(for a in $(paired_phones); do
+		echo "$a $(bt_state "$a" 0)"
+	done)
+	echo "$states" >> "$log"
+	target=$(echo "$states" | second_phone)
+	if [ -z "$target" ]; then
+		echo "need one connected phone (hfp state 2) and one that is not: skipped" >> "$log"
+		return
+	fi
+	echo "connect $target hfp $(stamp) ret=$(bt_connect "$target" 0)" >> "$log"
+	for wait in 5 10 15 30; do
+		sleep "$wait"
+		echo "$(stamp) $target hfp=$(bt_state "$target" 0)" >> "$log"
+	done
 }
 
 # take_flag FILE: true if FILE exists, after renaming it to FILE.done, so a
@@ -126,10 +219,10 @@ hold_launcher_name() {
 }
 
 # The patch loop, once and with unchanged libraries: bind-mount copies over
-# PATCH_LIBS, end the AA session, restart the Launcher with its own
-# environment and argv, and record in restart.txt whether the new process
-# mapped the copies. Bails out before touching AA or the Launcher if
-# devicewatcher would not see the placeholder.
+# PATCH_LIBS, restart the Launcher with its own environment and argv, end the
+# stale AA session, and record in restart.txt whether the new process mapped
+# the copies. Bails out before touching the Launcher if devicewatcher would
+# not see the placeholder.
 restart_test() {
 	log=$OUT/restart.txt
 	echo "restart test $(stamp)" >> "$log"
@@ -155,11 +248,6 @@ restart_test() {
 		kill "$hold" 2>/dev/null
 		return
 	fi
-	aa_devices "before AAstop"
-	echo "aacmd --AAstop $(stamp)" >> "$log"
-	stop_aa_session "$log"
-	sleep 3
-	aa_devices "after AAstop"
 	echo "stopping Launcher $pid $(stamp)" >> "$log"
 	if ! stop_pid "$pid" 10; then
 		echo "Launcher $pid did not stop: not starting a second one" >> "$log"
@@ -171,10 +259,17 @@ restart_test() {
 	echo "started Launcher $new $(stamp)" >> "$log"
 	sleep 5
 	kill "$hold" 2>/dev/null
-	sleep 25
+	# Run 2: the old session's aa_accessory_service outlives the Launcher and
+	# the phone hangs on "connecting". End it so the phone starts a new session
+	# that the new Launcher sees from the beginning.
+	ps > "$OUT/ps_restart.txt" 2>&1
+	for acc in $(pgrep -f aa_accessory_service); do
+		stop_pid "$acc" 5 && echo "stopped stale aa_accessory_service $acc $(stamp)" >> "$log"
+	done
+	sleep 20
+	bt_states "after restart"
 	if kill -0 "$new" 2>/dev/null; then
 		cat /proc/"$new"/maps > "$OUT/launcher_maps_restarted_$new.txt"
-		aa_devices "30 s after restart"
 		echo "Launcher $new alive after 30 s; library mappings (device 00:xx = copy):" >> "$log"
 		grep -E 'libandroidautomodule|libhomelauncher' "$OUT/launcher_maps_restarted_$new.txt" \
 			| grep ' r-xp ' >> "$log"
@@ -217,6 +312,9 @@ collect() {
 	elapsed=0
 	while [ "$elapsed" -lt "$CAPTURE_SECONDS" ]; do
 		[ $((elapsed % NET_EVERY_SECONDS)) -eq 0 ] && snapshot_live
+		if [ "$elapsed" -eq "$BT_CONNECT_AT_SECONDS" ] && take_flag "$USB/connect_second_phone"; then
+			second_phone_test &
+		fi
 		if [ "$elapsed" -eq "$RESTART_AT_SECONDS" ] && take_flag "$USB/restart_launcher"; then
 			restart_test &
 		fi

@@ -94,17 +94,63 @@ check "bind_copy: binds the copy over the original" \
 	test "$(cat "$U/mount.args" 2>/dev/null)" = "-o bind $U/patch/libx.so $U/app/libx.so"
 unset -f mount
 
+# bluetooth_server, driven through "service call spbluetooth" (binder)
+cat > "$U/btlog" <<'EOF'
+01-01 00:00:09.219 D/BlueToothImpl(  703): [btSrv_getConnectionState:1012] pstBtAddr(02:11:22:d3:44:55) eProfile=0 State=2.
+01-01 00:00:09.219 D/BlueToothImpl(  703): [btSrv_getConnectionState:1012] pstBtAddr(02:66:77:08:99:aa) eProfile=0 State=0.
+01-01 00:00:09.219 D/BlueToothImpl(  703): [btSrv_getDenyConnection:1063] pstBtAddr(ff:ff:ff:ff:ff:ff) profiles=0.
+01-01 00:00:09.839 D/BlueToothImpl(  703): [btSrv_getConnectionState:1012] pstBtAddr(0:0:0:0:0:0) eProfile=2 State=0.
+01-01 00:00:09.849 D/BlueToothImpl(  703): [btSrv_connect:907] pstBtAddr(a:b:c:d:e:f) eProfile=0
+01-01 00:00:09.869 D/BlueToothImpl(  703): [btSrv_getConnectionState:1012] pstBtAddr(02:11:22:d3:44:55) eProfile=2 State=2.
+01-01 00:00:09.879 D/BlueToothImpl(  703): [btSrv_getLocalBtAddr:770] pstBtAddr(02:00:00:00:00:01), size=6
+01-01 00:00:09.889 D/BlueToothImpl(  703): [btSrv_getConnectionState:1012] pstBtAddr(a:b:c:d:e:f) eProfile=0 State=0.
+EOF
+printf '02:11:22:d3:44:55\n02:66:77:08:99:aa\n0a:0b:0c:0d:0e:0f\n' > "$U/addrs.expected"
+bt_addrs "$U/btlog" > "$U/addrs"
+check "bt_addrs: paired addresses (not the local one), padded, sorted, unique" cmp -s "$U/addrs.expected" "$U/addrs"
+check "addr_i32s: little-endian, signed like atoi wants" \
+	test "$(addr_i32s 02:11:22:d3:44:55)" = "-752742142 21828"
+check "addr_i32s: small bytes" test "$(addr_i32s 01:02:03:04:05:06)" = "67305985 1541"
+
+check "parcel_word: first word" \
+	test "$(echo "Result: Parcel(00000002 00000000   '........')" | parcel_word 1)" = 2
+check "parcel_word: second word" \
+	test "$(echo "Result: Parcel(00000002 0000000f   '........')" | parcel_word 2)" = 15
+check "parcel_word: nothing for an error reply" \
+	test -z "$(echo 'Result: Parcel(Error: 0xffffffb6 "Not a data message")' | parcel_word 1)"
+
 mkdir -p "$U/sdk" "$U/out"
-printf '#!/bin/sh\necho "stub aacmd $*"\n' > "$U/sdk/aacmd"
-chmod +x "$U/sdk/aacmd"
+cat > "$U/sdk/service" <<EOF
+#!/bin/sh
+echo "\$*" >> "$U/service.args"
+case "\$3" in
+17) echo "Result: Parcel(00000002 00000000   '........')" ;;
+15) echo "Result: Parcel(00000000   '....')" ;;
+esac
+EOF
+chmod +x "$U/sdk/service"
 # shellcheck disable=SC2034 # read by the sourced functions
 SDKBIN=$U/sdk
 OUT=$U/out
-aa_devices "before restart"
-check "aa_devices: labels the snapshot" grep -q '^=== before restart uptime=' "$U/out/aa_devices.txt"
-check "aa_devices: records aacmd --getDeviceList" grep -qx 'stub aacmd --getDeviceList' "$U/out/aa_devices.txt"
-stop_aa_session "$U/out/stop.log"
-check "stop_aa_session: runs aacmd --AAstop" grep -qx 'stub aacmd --AAstop' "$U/out/stop.log"
+cp "$U/btlog" "$OUT/logcat_snapshot.txt"
+paired_phones > "$U/addrs.first"
+check "paired_phones: discovered from the logs" cmp -s "$U/addrs.expected" "$U/addrs.first"
+check "paired_phones: saved to bt_addrs.txt" cmp -s "$U/addrs.expected" "$OUT/bt_addrs.txt"
+echo "x [btSrv_getConnectionState:1012] pstBtAddr(12:34:56:78:9a:bc) eProfile=0 State=0." >> "$OUT/logcat_snapshot.txt"
+paired_phones > "$U/addrs.again"
+check "paired_phones: cached after the first call" cmp -s "$U/addrs.expected" "$U/addrs.again"
+check "bt_state: prints the state from the reply" test "$(bt_state 01:02:03:04:05:06 2)" = 2
+check "bt_state: calls getConnectionState (17) with the encoded address" \
+	test "$(tail -n 1 "$U/service.args")" = "call spbluetooth 17 i32 67305985 i32 1541 i32 2"
+check "bt_connect: prints the return code" test "$(bt_connect 01:02:03:04:05:06 0)" = 0
+check "bt_connect: calls connect (15) with the encoded address" \
+	test "$(tail -n 1 "$U/service.args")" = "call spbluetooth 15 i32 67305985 i32 1541 i32 0"
+
+check "second_phone: the paired phone that is not connected" \
+	test "$(printf 'aa 2\nbb 0\n' | second_phone)" = bb
+check "second_phone: nothing when both are connected" test -z "$(printf 'aa 2\nbb 2\n' | second_phone)"
+check "second_phone: nothing when none is connected" test -z "$(printf 'aa 0\nbb 0\n' | second_phone)"
+check "second_phone: nothing when states are unknown" test -z "$(printf 'aa \nbb \n' | second_phone)"
 
 h=$(hold_launcher_name "$U/hold" "$(command -v sleep)")
 sleep 1
@@ -121,6 +167,8 @@ OLD=$STICK/aa_diag_run1_19700101_000009
 mkdir "$OLD"
 # opt in to the restart test; with no Launcher on this PC it must skip
 : > "$STICK/restart_launcher"
+# opt in to connecting the second phone
+: > "$STICK/connect_second_phone"
 
 # stub NAME BODY: an SDK tool that only runs if /usr/local/lib is searched
 stub() {
@@ -136,15 +184,26 @@ EOF
 	chmod +x "$SDK/$1"
 }
 # shellcheck disable=SC2016 # stub bodies are literal shell, expanded by the stub
-stub logcat 'if [ "$1" = -d ]; then echo "stub logcat snapshot"; else
+stub logcat 'if [ "$1" = -d ]; then echo "stub logcat snapshot"
+echo "D/BlueToothImpl(  703): [btSrv_getConnectionState:1012] pstBtAddr(02:11:22:d3:44:55) eProfile=0 State=2."
+echo "D/BlueToothImpl(  703): [btSrv_getConnectionState:1012] pstBtAddr(02:66:77:08:99:aa) eProfile=0 State=0."
+else
 echo $$ > '"$WORK"'/logcat.pid; echo "stub logcat live"; exec sleep 600; fi'
 stub getprop 'echo "[init.svc.ncLauncher]: [running]"'
-stub service 'echo "Found 1 services:"'
+# the phone 02:11:22:... (first i32 -752742142) is connected, 02:66:77:... is not
+# shellcheck disable=SC2016 # stub bodies are literal shell, expanded by the stub
+stub service 'case "$1 $3" in
+"list "*) echo "Found 1 services:" ;;
+"call 17") echo "$*" >> '"$WORK"'/service.calls
+  case "$5" in -752742142) s=2 ;; *) s=0 ;; esac
+  echo "Result: Parcel(0000000$s 00000000   '"'"'........'"'"')" ;;
+"call 15") echo "$*" >> '"$WORK"'/service.calls
+  echo "Result: Parcel(00000000   '"'"'....'"'"')" ;;
+esac'
 stub hostapd_cli 'echo "stub station $*"'
-stub aacmd 'echo "stub aacmd $*"'
 
 env -i HOME=/ PATH=/sbin:/bin:/usr/sbin:/usr/bin ACTION=add DEVTYPE=partition \
-	SDKBIN="$SDK" CAPTURE_SECONDS=2 TICK_SECONDS=1 RESTART_AT_SECONDS=0 \
+	SDKBIN="$SDK" CAPTURE_SECONDS=2 TICK_SECONDS=1 RESTART_AT_SECONDS=0 BT_CONNECT_AT_SECONDS=0 \
 	"$STICK/gemn_auto.sh"
 started_rc=$?
 done_at_return=$(ls "$STICK"/aa_diag_*/DONE 2>/dev/null)
@@ -181,7 +240,13 @@ check "heartbeat records uptime" has heartbeat.txt "$UPTIME"
 check "Wi-Fi stations captured" has net_live.txt 'stub station -i wlan0 all_sta'
 check "Wi-Fi snapshot stamped" has net_live.txt "=== $UPTIME"
 check "kernel log snapshot stamped" has dmesg_live.txt "=== $UPTIME"
-check "AA device list captured" has aa_devices.txt 'stub aacmd --getDeviceList'
+check "Bluetooth state of each paired phone polled" has bt_state.txt '^02:11:22:d3:44:55 hfp=2 a2dp=2'
+check "Bluetooth state includes the other phone" has bt_state.txt '^02:66:77:08:99:aa hfp=0 a2dp=0'
+check "second phone flag consumed" \
+	test -e "$STICK/connect_second_phone.done" -a ! -e "$STICK/connect_second_phone"
+check "second phone test picks the disconnected phone" has second_phone.txt '^connect 02:66:77:08:99:aa'
+check "second phone connect sent over binder" \
+	grep -qx 'call spbluetooth 15 i32 142042626 i32 43673 i32 0' "$WORK/service.calls"
 check "getprop captured at the end" has getprop_end.txt 'init.svc.ncLauncher'
 check "restart flag consumed" test -e "$STICK/restart_launcher.done" -a ! -e "$STICK/restart_launcher"
 check "restart test skipped without a Launcher" has restart.txt 'skipped'
