@@ -41,7 +41,15 @@ wait_for() {
 # spawn COMMAND...: start it detached (init reaps it) and print its pid
 spawn() { ( "$@" </dev/null >/dev/null 2>&1 & echo $! ); }
 no_home() { [ -s "$1" ] && ! grep -q '^HOME=' "$1"; }
-args_of_has() { ps -o args= -p "$1" | grep -q -- "$2"; }
+# args_of_has PID TEXT: the process's arguments contain TEXT (/proc on Linux,
+# ps on macOS; busybox ps has no -p)
+args_of_has() {
+	if [ -r "/proc/$1/cmdline" ]; then
+		tr '\0' ' ' < "/proc/$1/cmdline" | grep -q -- "$2"
+	else
+		ps -o args= -p "$1" | grep -q -- "$2"
+	fi
+}
 
 # --- unit tests: functions of gemn_auto.sh -----------------------------------
 # shellcheck disable=SC2034 # read by gemn_auto.sh: define functions, run nothing

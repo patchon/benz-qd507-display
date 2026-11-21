@@ -8,10 +8,14 @@ Not a source tree. It holds a vendor firmware release for an automotive display
 (QD507, Mercedes-Benz in-cell panel, "S7" variant, QA build, 2026-02-05, v2.0.65),
 originally shipped as `QD507-Benz-incell-S7-QA-2026.02.05-v2.0.65.zip`. There is
 nothing to build. Work here is firmware analysis and patching: unpacking and
-inspecting the images, and USB scripts that run on the display. Test a USB script
-with its `test_*.sh` next to it (e.g. `sh usb/phase1-diag/test_gemn_auto.sh`: runs
-it in a bare mdev-like environment against stub SDK tools) and lint with
-`shellcheck -s sh`.
+inspecting the images, and USB scripts that run on the display. Each USB script
+has a `test_*.sh` next to it (e.g. `usb/phase1-diag/test_gemn_auto.sh`: unit tests
+plus a run in a bare mdev-like environment against stub SDK tools).
+- **The gate before a stick goes to the car:** `sh usb/test_busybox.sh`. It runs
+  every test inside `busybox:1.29.3` (podman or docker), the display's exact
+  BusyBox, because macOS awk/sed/ps differ (run 7 broke on a BusyBox awk quirk).
+- Also: `sh <test>` and `dash <test>` on the PC, and `shellcheck -s sh`.
+- Avoid awk in device scripts.
 
 The git repo holds only our own work (`CLAUDE.md`, `tools/`, `usb/`). The two
 `.BIN` images and `extracted/` are gitignored: on a fresh clone, copy
@@ -303,10 +307,9 @@ Raw output: `usb/results/aa_diag_run{7,8}_*`. Both runs reached `DONE` (13 min).
 - **Script bug:** every BT poll failed with `awk: cmd. line:4: Call to
   undefined function`. BusyBox 1.29.3 awk parses `a (x)` as a call to `a()`.
   So no phones were discovered and `connect_second_phone` skipped. The awk
-  programs are now shell/sed. The PC tests run under macOS awk and dash and
-  cannot catch BusyBox dialect differences. Running the tests in a
-  `busybox:1.29.3` container would close that gap (needs the user's OK to pull
-  the image).
+  programs are now shell/sed. `usb/test_busybox.sh` now runs the tests under
+  BusyBox 1.29.3. With today's tests, the run 7 script fails there with the
+  car's exact awk error.
 - **Session process:** `aa_accessory_service` has an empty cmdline (ps shows
   `{aa_accessory_se}`), so `pgrep -f` misses it. Match it with `pgrep
   aa_accessory` (BusyBox falls back to comm).
