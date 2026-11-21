@@ -62,14 +62,15 @@ snapshot_live() {
 
 # bt_addrs LOG...: the paired phones, i.e. the addresses bluetooth_server
 # queries with btSrv_getConnectionState (not its own, logged by
-# btSrv_getLocalBtAddr); two hex digits per byte, sorted, unique
+# btSrv_getLocalBtAddr); two hex digits per byte, sorted, unique.
+# No awk here or below: busybox 1.29 awk parses "a (x)" as a call to a(),
+# which broke run 7, and the PC tests cannot catch such dialect differences.
 bt_addrs() {
-	grep -h 'btSrv_getConnectionState' "$@" 2>/dev/null | grep -o 'pstBtAddr([0-9a-f:]*)' | awk -F'[(:)]' '
-		NF == 8 {
-			a = ""
-			for (i = 2; i <= 7; i++) a = a (i > 2 ? ":" : "") (length($i) == 1 ? "0" : "") $i
-			if (a != "ff:ff:ff:ff:ff:ff" && a != "00:00:00:00:00:00") print a
-		}' | sort -u
+	grep -h 'btSrv_getConnectionState' "$@" 2>/dev/null |
+		sed -n 's/.*pstBtAddr(\([0-9a-f:]*\)).*/:\1:/p' |
+		sed 's/:\([0-9a-f]\):/:0\1:/g; s/:\([0-9a-f]\):/:0\1:/g; s/^://; s/:$//' |
+		grep -x '[0-9a-f][0-9a-f]\(:[0-9a-f][0-9a-f]\)\{5\}' |
+		grep -vx 'ff:ff:ff:ff:ff:ff' | grep -vx '00:00:00:00:00:00' | sort -u
 }
 
 # paired_phones: bt_addrs of this run's logcat, discovered on the first call
@@ -96,9 +97,15 @@ addr_i32s() {
 # parcel_word N: word N of a "Result: Parcel(00000002 00000000 '...')" reply
 # on stdin, in decimal; nothing for an error reply
 parcel_word() {
-	w=$(sed -n 's/.*Parcel(\([0-9a-f ]*\).*/\1/p' | awk -v n="$1" '
-		length($n) == 8 && $n ~ /^[0-9a-f]+$/ { print $n }')
-	[ -n "$w" ] && echo $((0x$w))
+	n=$1
+	# shellcheck disable=SC2046 # split the reply into words
+	set -- $(sed -n 's/.*Parcel(\([0-9a-f ]*\).*/\1/p')
+	[ "$n" -le "$#" ] || return 0
+	shift $((n - 1))
+	case $1 in
+	*[!0-9a-f]*) return 0 ;;
+	????????) echo $((0x$1)) ;;
+	esac
 }
 
 # bt_call CODE ADDR PROFILE: a bluetooth_server binder call taking
@@ -133,9 +140,22 @@ bt_states() {
 # second_phone: from "ADDR STATE" lines on stdin, the first phone that is
 # not connected, if exactly one phone is connected (state 2)
 second_phone() {
-	awk '$2 == 2 { up++ } $2 != "" && $2 != 2 && !down { down = $1 }
-		END { if (up == 1 && down) print down }'
+	up=0
+	down=
+	while read -r addr state; do
+		case $state in
+		2) up=$((up + 1)) ;;
+		'') ;;
+		*) [ -n "$down" ] || down=$addr ;;
+		esac
+	done
+	if [ "$up" -eq 1 ] && [ -n "$down" ]; then echo "$down"; fi
 }
+
+# aa_session_pids: the per-session aa_accessory_service process(es). Their
+# cmdline is empty ({aa_accessory_se} in ps), so pgrep -f finds nothing;
+# busybox pgrep without -f falls back to the process name.
+aa_session_pids() { pgrep aa_accessory; }
 
 # The two-phone scenario without touching a phone: while one phone runs AA,
 # connect the other one (HFP, as the display's auto-connect does) and record
@@ -263,7 +283,7 @@ restart_test() {
 	# the phone hangs on "connecting". End it so the phone starts a new session
 	# that the new Launcher sees from the beginning.
 	ps > "$OUT/ps_restart.txt" 2>&1
-	for acc in $(pgrep -f aa_accessory_service); do
+	for acc in $(aa_session_pids); do
 		stop_pid "$acc" 5 && echo "stopped stale aa_accessory_service $acc $(stamp)" >> "$log"
 	done
 	sleep 20

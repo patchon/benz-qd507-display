@@ -152,6 +152,12 @@ check "second_phone: nothing when both are connected" test -z "$(printf 'aa 2\nb
 check "second_phone: nothing when none is connected" test -z "$(printf 'aa 0\nbb 0\n' | second_phone)"
 check "second_phone: nothing when states are unknown" test -z "$(printf 'aa \nbb \n' | second_phone)"
 
+# On the display the session process has an empty cmdline and shows as
+# {aa_accessory_se}: only busybox pgrep without -f (argv[0], else comm) finds it
+pgrep() { [ "$#" = 1 ] && [ "$1" = aa_accessory ] && echo 4242; }
+check "aa_session_pids: matches the process name, not the cmdline" test "$(aa_session_pids)" = 4242
+unset -f pgrep
+
 h=$(hold_launcher_name "$U/hold" "$(command -v sleep)")
 sleep 1
 check "hold_launcher_name: runs with Launcher in argv[0]" args_of_has "$h" '/Launcher/sleep 600'

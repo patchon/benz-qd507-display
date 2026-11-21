@@ -296,6 +296,35 @@ long-time phone.
   - With `restart_launcher`, at 360 s it restarts the Launcher and ends the
     stale `aa_accessory_service`.
 
+## Runs 7 and 8 (two phones, analysed 2026-11-21)
+
+Raw output: `usb/results/aa_diag_run{7,8}_*`. Both runs reached `DONE` (13 min).
+
+- **Script bug:** every BT poll failed with `awk: cmd. line:4: Call to
+  undefined function`. BusyBox 1.29.3 awk parses `a (x)` as a call to `a()`.
+  So no phones were discovered and `connect_second_phone` skipped. The awk
+  programs are now shell/sed. The PC tests run under macOS awk and dash and
+  cannot catch BusyBox dialect differences. Running the tests in a
+  `busybox:1.29.3` container would close that gap (needs the user's OK to pull
+  the image).
+- **Session process:** `aa_accessory_service` has an empty cmdline (ps shows
+  `{aa_accessory_se}`), so `pgrep -f` misses it. Match it with `pgrep
+  aa_accessory` (BusyBox falls back to comm).
+- **Restart:** worked a third time. AA again did not come back, since the stale
+  session was not stopped.
+- **Phone B over AA (run 7):**
+  - At 9:44 the screen's BT device list connected phone B (`btSrv_connect`
+    profiles 2, 0, 3).
+  - Phone B opened the AA RFCOMM and did the version exchange (9:57, retried
+    10:50).
+  - `aa_manager_service` stopped there (no Wi-Fi info, no start), just as for
+    phone A after restarts, presumably because a session (here stale) was
+    active.
+- **Boot rule confirmed (run 8):** after phone B had been connected last, the
+  display auto-connected only phone B at boot (AA in about 2 s), and phone A
+  never connected. The most recently connected phone wins, and the other is not
+  tried.
+
 ## Tooling on this machine
 
 The tools need `readelf`, `nm`, `llvm-objdump`, `7z` and Python 3. On the Linux
