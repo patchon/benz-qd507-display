@@ -440,6 +440,56 @@ damage). Two ways to get there, next:
 
 Evidence: `usb/results/aa_diag_run*/chooser_patch_test_console.txt` (gitignored).
 
+## Switch RE: findings (2026-11-22) — the switch is a multi-part problem
+
+Reverse-engineered the switch path across three libs. The "activation source" is
+concrete, and the failure has (at least) two independent causes.
+
+**The activation resource** (`libandroidautomodule.so`):
+- `internalActivateRequest` @0x24ea0 acquires an activation resource via
+  `curResoureStateGetting`/`curResoureStateSetting` @0x220d0. The resource is
+  **MainScreen (video) + MainAudio** (the setter switches the audio channel via
+  `Setting::switchAudioChannel`).
+- Strings on the failure paths: `'Activation resource is already take'` and
+  `'take activation source fail!'` (@0x253da). It fails when the resource is still
+  held by the currently-active phone.
+- `changeAADeviceConnectState` is meant to exit the current phone (release
+  MainScreen/MainAudio) then activate the target. In the test the exit spin-waits
+  (`[AndroidAutoSubServiceController] wait <session> exit, number j = 1..502`) and
+  the target's `internalActivateRequest` runs before the resource is free → fail.
+  So cause #1 is a **resource-handoff ordering/race**: activate-target runs before
+  exit-current has released MainScreen/MainAudio.
+
+**The chooser → device mapping** (`libcomviews.so`):
+- The chooser is `ComDeviceSelect(QStringList devices, type, ...)`. A tap →
+  `ComDeviceSelect::itemClied(QModelIndex)` → reads the row's device id → logs
+  `[ComDialog] usr selects id <id>` → `changeAADeviceConnectState(id)`.
+  `refreshDeiviceList(activeId, QHash<id,name>)` builds the list and knows the
+  active id; `indexOfDevId(id)` maps id↔row.
+- In the test the id passed was the **active** phone (Pixel 11), not the second —
+  so cause #2 may be a **row→id mapping** issue (or the user tapped the active
+  row; the active one may not be visually distinct). Unconfirmed which.
+- The same switch is also driven by `DeviceControl` in `libdevice.so`
+  (`changeAADeviceConnectState` @0x18b24), the device activity that has no menu
+  entry — compare its sequence; it may release the source first.
+
+**Assessment:** unlike the chooser (one byte), the switch needs real logic
+changes (sequencing the resource handoff, and possibly the chooser mapping),
+likely across libandroidautomodule + libcomviews. Not a quick byte-patch.
+
+**Cheapest next step to direct the RE — a live disambiguation test:** with two
+phones online and the chooser up, tap each row in turn and read
+`[ComDialog] usr selects id <id>` + the following `changeAADeviceConnectState` and
+`internalActivateRequest`:
+- If tapping the non-active phone logs the OTHER id but still `take activation
+  source fail` → it's the resource handoff (cause #1); focus there.
+- If it logs the ACTIVE id → it's the chooser mapping (cause #2); focus on
+  `itemClied`/`refreshDeiviceList`/`indexOfDevId`.
+
+**Manual workaround available today (no patch):** to switch from phone A to B,
+disconnect A's Bluetooth on phone A; the display then auto-activates the single
+remaining phone (B). Clunky but works, since single-phone auto-activation is fine.
+
 ## Clean-boot test RESULT: chooser works, switch fails on its own (2026-11-22)
 
 Ran `patch_chooser` at boot: patch bound at uptime 10.6 s, Launcher restarted at
