@@ -113,7 +113,8 @@ SDK tools (see `usb/phase1-diag/gemn_auto.sh`).
 Scripts live in `usb/`. `usb/phase1-diag/` is log collection, with read-only
 binder queries. It is read-only unless the stick holds a flag file:
 `connect_second_phone` or `restart_launcher`. Each flag opts in to one active
-step and is renamed to `.done` first.
+step and is renamed to `.done` first. `remote_shell` (see "Remote shell") is the
+exception: it is not renamed.
 Logging: default config sends logs to UART only; AA service, `libspandroidauto`
 (inside Launcher) and BT service log to logcat (`/usr/local/bin/logcat`), but the
 Qt modules' qDebug goes to the console, not logcat.
@@ -335,6 +336,32 @@ Raw output: `usb/results/aa_diag_run{7,8}_*`. Both runs reached `DONE` (13 min).
   display auto-connected only phone B at boot (AA in about 2 s), and phone A
   never connected. The most recently connected phone wins, and the other is not
   tried.
+
+## Remote shell (live access from a PC in the car)
+
+Set up with stick flag `remote_shell` plus a `remote_token` file (32 hex chars,
+copied from gitignored `usb/secrets/remote_token`). `gemn_auto.sh` then serves
+a root shell.
+- **Server:** busybox `tcpsvd` on 192.168.0.1:5299, the display's address on its
+  own hotspot (SSID `CAR-WiFi-xxxx`; the runtime password is in the AA logs and
+  stays out of git).
+- **Gate:** each connection runs the script with `--gate`. The first line must
+  be the token; the rest runs in `sh` with the display's `LD_LIBRARY_PATH` and
+  `PATH`.
+- **Lifetime:** the flag is not renamed. The shell runs while the flag is on
+  the stick, comes back after a reboot, stops when the stick is pulled, and
+  never persists on the display. Connections are logged to `remote.txt`.
+- **Why the token:** the hotspot password is weak, and every phone that ever
+  did wireless AA knows it.
+- **PC side:**
+  - Join the Mac's Wi-Fi (`en0`) to the car hotspot (`networksetup
+    -setairportnetwork en0 SSID PASSWORD`).
+  - Run `sh usb/phase1-diag/remote.sh 'commands'`. It sends token + commands +
+    `exit` with `nc -w 30`.
+  - Claude Code needs internet meanwhile: USB tethering from a phone. Its mobile
+    data keeps working while it runs AA over Wi-Fi.
+- **Tests:** the end-to-end remote checks (real `tcpsvd`/`nc` on 127.0.0.1) run
+  only in `usb/test_busybox.sh`.
 
 ## Tooling on this machine
 

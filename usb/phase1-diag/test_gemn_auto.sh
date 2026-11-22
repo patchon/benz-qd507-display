@@ -173,6 +173,24 @@ echo "aa_manager_serv" > "$U/proc/124/comm"
 echo "sh" > "$U/proc/125/comm"
 check "aa_session_pids: finds the session process by its comm" test "$(aa_session_pids "$U/proc")" = 123
 
+# remote shell: token file and the per-connection gate
+printf '0123456789abcdef0123456789abcdef\n' > "$U/token"
+check "read_token: a hex token of 32 digits" test "$(read_token "$U/token")" = 0123456789abcdef0123456789abcdef
+printf 'abc123\n' > "$U/shorttoken"
+check "read_token: nothing for fewer than 16 hex digits" test -z "$(read_token "$U/shorttoken")"
+printf 'not a token at all!\n' > "$U/badtoken"
+check "read_token: nothing for non-hex text" test -z "$(read_token "$U/badtoken")"
+check "read_token: nothing for a missing file" test -z "$(read_token "$U/none")"
+# shellcheck disable=SC2034 # REMOTE_TOKEN is read by remote_gate
+gate() { (REMOTE_TOKEN=$1; shift; printf '%s\n' "$@" | remote_gate) 2>&1; }
+check "remote_gate: runs the commands after the right token" \
+	test "$(gate s3cr3t0123456789 s3cr3t0123456789 'echo remote-ok' exit)" = remote-ok
+gate s3cr3t0123456789 wrongtoken0123456 "touch $U/pwned" exit > "$U/gate.out"
+check "remote_gate: refuses a wrong token" grep -qx denied "$U/gate.out"
+check "remote_gate: runs nothing after a wrong token" test ! -e "$U/pwned"
+gate '' '' "touch $U/pwned" exit > /dev/null
+check "remote_gate: refuses everything without a token" test ! -e "$U/pwned"
+
 h=$(hold_launcher_name "$U/hold" "$(command -v sleep)")
 sleep 1
 check "hold_launcher_name: runs with Launcher in argv[0]" args_of_has "$h" '/Launcher/sleep 600'
@@ -190,6 +208,12 @@ mkdir "$OLD"
 : > "$STICK/restart_launcher"
 # opt in to connecting the second phone
 : > "$STICK/connect_second_phone"
+# opt in to the remote shell (served on 127.0.0.1 here, 192.168.0.1 in the car)
+TOKEN=fedcba9876543210fedcba9876543210
+: > "$STICK/remote_shell"
+echo "$TOKEN" > "$STICK/remote_token"
+echo "$TOKEN" > "$WORK/token.mac"
+RPORT=$((20000 + $$ % 20000))
 
 # stub NAME BODY: an SDK tool that only runs if /usr/local/lib is searched
 stub() {
@@ -225,6 +249,7 @@ stub hostapd_cli 'echo "stub station $*"'
 
 env -i HOME=/ PATH=/sbin:/bin:/usr/sbin:/usr/bin ACTION=add DEVTYPE=partition \
 	SDKBIN="$SDK" CAPTURE_SECONDS=2 TICK_SECONDS=1 RESTART_AT_SECONDS=0 BT_CONNECT_AT_SECONDS=0 \
+	REMOTE_ADDR=127.0.0.1 REMOTE_PORT=$RPORT \
 	"$STICK/gemn_auto.sh"
 started_rc=$?
 done_at_return=$(ls "$STICK"/aa_diag_*/DONE 2>/dev/null)
@@ -238,6 +263,7 @@ OUT=
 for d in "$STICK"/aa_diag_*; do [ "$d" != "$OLD" ] && [ -d "$d" ] && OUT=$d; done
 
 has() { grep -q -- "$2" "$OUT/$1" 2>/dev/null; }
+has_text() { case $1 in *"$2"*) return 0 ;; esac; return 1; }
 logcat_stopped() { ! kill -0 "$(cat "$WORK/logcat.pid" 2>/dev/null)" 2>/dev/null; }
 named_run2() { case ${OUT##*/} in aa_diag_run2_*) return 0 ;; esac; return 1; }
 lines_at_least() { [ "$(wc -l 2>/dev/null < "$OUT/$1" || echo 0)" -ge "$2" ]; }
@@ -272,6 +298,26 @@ check "second phone connected like the device list does (profiles 2, 0, 3)" \
 check "getprop captured at the end" has getprop_end.txt 'init.svc.ncLauncher'
 check "restart flag consumed" test -e "$STICK/restart_launcher.done" -a ! -e "$STICK/restart_launcher"
 check "restart test skipped without a Launcher" has restart.txt 'skipped'
+
+# the remote shell needs busybox tcpsvd: checked in the busybox container
+# (usb/test_busybox.sh), skipped on a PC without it
+if command -v tcpsvd >/dev/null 2>&1 && command -v nc >/dev/null 2>&1; then
+	remote() { REMOTE_ADDR=127.0.0.1 REMOTE_PORT=$RPORT REMOTE_TOKEN_FILE=$1 sh "$HERE/remote.sh" "$2" 2>&1; }
+	check "remote shell: runs a command for the client with the token" \
+		test "$(remote "$WORK/token.mac" 'echo remote-ok')" = remote-ok
+	# shellcheck disable=SC2016 # $LD_LIBRARY_PATH is for the remote shell
+	check "remote shell: has the display's environment (LD_LIBRARY_PATH)" \
+		has_text "$(remote "$WORK/token.mac" 'echo $LD_LIBRARY_PATH')" /usr/local/lib
+	echo 00000000000000000000000000000000 > "$WORK/token.wrong"
+	check "remote shell: refuses a wrong token" test "$(remote "$WORK/token.wrong" 'echo remote-ok')" = denied
+	check "remote shell: logs connections" has remote.txt 'tcpsvd'
+	rm "$STICK/remote_shell"
+	sleep 3
+	check "remote shell: stops once remote_shell leaves the stick" \
+		test -z "$(remote "$WORK/token.mac" 'echo remote-ok')"
+else
+	echo "SKIP  remote shell end-to-end (no tcpsvd here; run usb/test_busybox.sh)"
+fi
 
 if [ $fail -ne 0 ] && [ -n "$OUT" ]; then
 	echo "--- output of the failed run ($OUT)"

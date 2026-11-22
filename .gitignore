@@ -12,3 +12,6 @@ __pycache__/
 
 # Logs collected on the display: phone names and Bluetooth addresses
 usb/results/
+
+# Remote-shell token (also goes on the stick); never commit
+usb/secrets/

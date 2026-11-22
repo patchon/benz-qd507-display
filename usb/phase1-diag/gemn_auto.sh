@@ -18,6 +18,10 @@
 #                         from /tmp, its console output saved to
 #                         launcher_console.txt, then end the stale AA session
 #                         (restart_test)
+#   remote_shell          not renamed: while it is on the stick (with a
+#                         remote_token file), serve a root shell on the car
+#                         hotspot for a PC that sends the token first
+#                         (remote_shell_server; client: remote.sh)
 # Nothing persists: a power cycle undoes it.
 #
 # Insert the stick before power-on: the script then starts ~9 s after boot and
@@ -29,6 +33,7 @@
 # Test on a PC: sh usb/phase1-diag/test_gemn_auto.sh
 
 USB="${0%/*}"
+SELF=$0
 # Defaults are the display's; test_gemn_auto.sh overrides them to run this
 # script against stub SDK tools with a short capture.
 SDKBIN="${SDKBIN:-/usr/local/bin}"
@@ -37,6 +42,9 @@ TICK_SECONDS="${TICK_SECONDS:-10}"
 BT_CONNECT_AT_SECONDS="${BT_CONNECT_AT_SECONDS:-150}"
 RESTART_AT_SECONDS="${RESTART_AT_SECONDS:-360}"
 NET_EVERY_SECONDS=60
+# the display's address on its own hotspot (AA tells phones 192.168.0.1:8765)
+REMOTE_ADDR="${REMOTE_ADDR:-192.168.0.1}"
+REMOTE_PORT="${REMOTE_PORT:-5299}"
 # what the two-phone patch replaces: the AA module and the home screen
 PATCH_LIBS="/tmp/sp/application/lib/module/libandroidautomodule.so
 /tmp/sp/application/lib/activity/default/libhomelauncher.so"
@@ -310,8 +318,54 @@ restart_test() {
 	fi
 }
 
+# read_token FILE: the token in FILE if it is at least 16 hex digits
+read_token() {
+	t=$({ tr -d ' \r\n' < "$1"; } 2>/dev/null)
+	case $t in '' | *[!0-9a-f]*) return 0 ;; esac
+	if [ "${#t}" -ge 16 ]; then echo "$t"; fi
+}
+
+# remote_gate: one remote-shell connection on stdin/stdout (tcpsvd runs this
+# script with --gate). The first line must be REMOTE_TOKEN; the rest runs in
+# sh, so a client ends with "exit".
+remote_gate() {
+	IFS= read -r line
+	line=${line%"$(printf '\r')"}
+	if [ -n "${REMOTE_TOKEN:-}" ] && [ "$line" = "$REMOTE_TOKEN" ]; then
+		exec /bin/sh 2>&1
+	fi
+	echo denied
+}
+
+# A root shell on the car hotspot, for working live from a PC instead of
+# blind runs. Only with a valid remote_token on the stick, only on
+# REMOTE_ADDR (the hotspot, whose password every paired phone knows, hence the
+# token), restarted if tcpsvd dies (e.g. Wi-Fi not up yet), and stopped once
+# remote_shell is no longer on the stick (or the stick is gone).
+remote_shell_server() {
+	log=$OUT/remote.txt
+	REMOTE_TOKEN=$(read_token "$USB/remote_token")
+	if [ -z "$REMOTE_TOKEN" ]; then
+		echo "no remote_token of >= 16 hex digits on the stick: not started" >> "$log"
+		return
+	fi
+	export REMOTE_TOKEN
+	srv=
+	while [ -e "$USB/remote_shell" ]; do
+		if [ -z "$srv" ] || ! kill -0 "$srv" 2>/dev/null; then
+			tcpsvd -v -c 2 "$REMOTE_ADDR" "$REMOTE_PORT" /bin/sh "$SELF" --gate >> "$log" 2>&1 &
+			srv=$!
+			echo "tcpsvd $srv on $REMOTE_ADDR:$REMOTE_PORT $(stamp)" >> "$log"
+		fi
+		sleep "$TICK_SECONDS"
+	done
+	[ -n "$srv" ] && kill "$srv" 2>/dev/null
+	echo "remote_shell left the stick: stopped $(stamp)" >> "$log"
+}
+
 collect() {
 	echo "started $(stamp)" > "$OUT/STARTED"
+	[ -e "$USB/remote_shell" ] && remote_shell_server &
 
 	# --- static snapshot -------------------------------------------------
 	cat /proc/version /proc/cpuinfo /proc/meminfo > "$OUT/sys.txt" 2>&1
@@ -363,6 +417,12 @@ collect() {
 	echo "finished $(stamp)" > "$OUT/DONE"
 	sync
 }
+
+# tcpsvd runs this script with --gate for each remote-shell connection
+if [ "${1:-}" = --gate ]; then
+	remote_gate
+	exit 0
+fi
 
 # test_gemn_auto.sh sources this file for its functions only
 [ -n "${GEMN_LIB:-}" ] && return 0
