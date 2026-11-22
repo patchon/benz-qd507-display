@@ -405,6 +405,38 @@ a root shell.
 - **Tests:** the end-to-end remote checks (real `tcpsvd`/`nc` on 127.0.0.1) run
   only in `usb/test_busybox.sh`.
 
+## Chooser patch — BUILT, ready to test (2026-11-22)
+
+`usb/patches/make_chooser_patch.py` makes the chooser appear with two phones.
+**One byte**, in `libandroidautomodule.so`, verified by disassembly:
+
+- `AndroidAutoModuleImpl::getAADevActivitedState()` @0x27918 returns the state the
+  home screen acts on when AA is tapped (0 = a phone active → go to it; 2 = show
+  chooser; 4 = single phone, auto-start). With a phone active it returns 0, so a
+  waiting second phone is never offered (confirmed live).
+- At vaddr 0x27a22 the active case ends in `bne 0x27a02` (`d1 ee`); the fall-through
+  is `return 0`. Flip it to an unconditional `b 0x27a02` (`e7 ee`, byte 0x27a23
+  d1→e7) and the active case joins the size-based logic: two phones → returns 2
+  (chooser), one phone → single-phone path (goes to AA). The home screen already
+  shows the chooser for state 2, so nothing else changes.
+- `getAADevActivitedState` is only called on the AA-icon tap (SysEvent 6), so the
+  change only affects tapping AA — safe scope.
+
+**Live test (remote shell):**
+1. Patched lib on the stick (gitignored; regenerate with the script).
+2. `cp <stick>/libandroidautomodule.so /tmp/aa_patched.so`
+3. `mount -o bind /tmp/aa_patched.so /tmp/sp/application/lib/module/libandroidautomodule.so`
+4. Restart the Launcher (placeholder + stop/start, as `restart_test`; from the
+   HOME screen, not mid-AA, to avoid the black-screen seen when restarting during
+   an active session).
+5. Connect a second phone (phone-initiated), tap AA → the chooser should appear.
+   Pick the second phone → it should switch (`changeAADeviceConnectState`).
+6. Revert: unmount / reboot.
+
+**Unverified:** that state 2 actually renders the chooser over the AA layer, that
+picking a phone switches cleanly, and the single-phone tap still goes straight to
+AA without a flicker (the active+size==1 case now calls internalActivateRequest).
+
 ## Live session 2 (2026-11-22, three phones): config is a dead end
 
 Tested over the remote shell, fresh boot, three phones paired (Pixel 11/9/8):

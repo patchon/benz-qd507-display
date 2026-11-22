@@ -18,3 +18,6 @@ usb/secrets/
 
 # Patched vendor config (regenerate with make_two_phone_config.sh)
 usb/patches/bluetooth_config.xml
+
+# Patched vendor lib (regenerate with make_chooser_patch.py)
+usb/patches/libandroidautomodule.so
