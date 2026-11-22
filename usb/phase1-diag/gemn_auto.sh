@@ -102,29 +102,50 @@ addr_i32s() {
 	)
 }
 
-# parcel_word N: word N of a "Result: Parcel(00000002 00000000 '...')" reply
+# parcel_word N: word N of a "Result: Parcel(02000000 00000000 '...')" reply
 # on stdin (or the multi-line form with "0x00000000: " offsets), in decimal;
-# nothing for an error reply
+# nothing for an error reply. The device prints each 32-bit word as its four
+# bytes in memory order, so the value is little-endian (02000000 = 2), not the
+# hex 0x02000000 (confirmed live against bluetooth_server).
 parcel_word() {
 	n=$1
 	# shellcheck disable=SC2046 # split the reply into words
 	set -- $(sed -n "/Parcel(Error/q; s/.*Parcel(//; s/^ *0x[0-9a-f]*: //; s/'.*//; /^[0-9a-f ]*\$/p")
 	[ "$n" -le "$#" ] || return 0
 	shift $((n - 1))
-	case $1 in
-	*[!0-9a-f]*) return 0 ;;
-	????????) echo $((0x$1)) ;;
-	esac
+	w=$1
+	case $w in ????????) ;; *) return 0 ;; esac
+	case $w in *[!0-9a-f]*) return 0 ;; esac
+	b0=${w%??????}; t=${w#??}; b1=${t%????}; t=${w#????}; b2=${t%??}; b3=${w#??????}
+	echo $(( 0x$b0 + 0x$b1 * 256 + 0x$b2 * 65536 + 0x$b3 * 16777216 ))
 }
+
+# bounded SECS CMD...: run CMD, killed after SECS where busybox timeout (-t)
+# exists (the display), else run CMD directly (PC tests, where the stub
+# service replies instantly). A blocked binder call must not stall the collect
+# loop (seen live when manual binder calls collided with the minute poll).
+bounded() {
+	secs=$1
+	shift
+	if [ "${HAVE_TIMEOUT:-}" = 1 ]; then
+		timeout -t "$secs" "$@"
+	else
+		"$@"
+	fi
+}
+HAVE_TIMEOUT=; timeout -t 1 true >/dev/null 2>&1 && HAVE_TIMEOUT=1
 
 # bt_call CODE ADDR PROFILE: a bluetooth_server binder call taking
 # (_BTAddr*, BTProfileType) (BnBlueTooth::onTransact in
 # libbluetooth_service.so); prints the first word of the reply
 bt_call() {
 	(
+		# POSIXLY_CORRECT stops the device's getopt from reading a negative
+		# address word (e.g. phone A's) as options; bounded caps a blocked call.
+		export POSIXLY_CORRECT=1
 		# shellcheck disable=SC2046 # addr_i32s prints two words
 		set -- "$1" "$2" "$3" $(addr_i32s "$2")
-		reply=$("$SDKBIN"/service call spbluetooth "$1" i32 "$4" i32 "$5" i32 "$3" 2>&1)
+		reply=$(bounded 8 "$SDKBIN"/service call spbluetooth "$1" i32 "$4" i32 "$5" i32 "$3" 2>&1)
 		# raw replies, in case the parsing below ever disagrees with the device
 		echo "$1 $2 $3: $reply" >> "$OUT/binder_calls.txt"
 		echo "$reply" | parcel_word 1

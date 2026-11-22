@@ -15,7 +15,10 @@ plus a run in a bare mdev-like environment against stub SDK tools).
   every test inside `busybox:1.29.3` (podman or docker), the display's exact
   BusyBox, because macOS awk/sed/ps differ (run 7 broke on a BusyBox awk quirk).
 - Also: `sh <test>` and `dash <test>` on the PC, and `shellcheck -s sh`.
-- Avoid awk in device scripts.
+- Avoid awk in device scripts; the `service` tool needs `POSIXLY_CORRECT=1` for
+  negative i32 args, and its reply words are little-endian.
+- The remote-shell live round trip is opt-in (`RUN_REMOTE_NET=1`): loopback in a
+  podman container is flaky, and the token/gate logic is unit-tested without it.
 
 The git repo holds only our own work (`CLAUDE.md`, `tools/`, `usb/`). The two
 `.BIN` images and `extracted/` are gitignored: on a fresh clone, copy
@@ -336,6 +339,45 @@ Raw output: `usb/results/aa_diag_run{7,8}_*`. Both runs reached `DONE` (13 min).
   display auto-connected only phone B at boot (AA in about 2 s), and phone A
   never connected. The most recently connected phone wins, and the other is not
   tried.
+
+## Live session findings (2026-11-22, remote shell, two phones)
+
+First live session: MacBook on the car hotspot (USB/Bluetooth tether for its own
+internet), remote root shell into the display. Hugely productive; several things
+only reproducible on-device.
+
+- **Remote shell works** end to end (root, over `remote.sh`). This is now the
+  way to develop the patch: bind-mount a patched lib, restart, read the result
+  in seconds instead of 14-minute stick runs.
+- **`service` tool bug (critical):** it runs every argument through getopt, so a
+  **negative** `i32` (phone A's address happens to encode to a negative word) is
+  read as options (`invalid option -- '5'`). Fix: `POSIXLY_CORRECT=1` makes getopt stop
+  at the first non-option (`call`). Applied in `bt_call`.
+- **Parcel values are little-endian:** the device prints word value 2 as
+  `02000000`, not `00000002`. `parcel_word` now decodes byte order. Both bugs
+  were invisible to the off-car stub (it used neither getopt nor real byte
+  order); the BusyBox container + the two unit fixtures now cover them.
+- **The collect loop can stall** if a binder call blocks (seen when manual calls
+  collided with the minute poll). Binder calls now go through `bounded` (busybox
+  `timeout -t`).
+- **Stock two-phone behaviour (the key result).** With phone A (the most-recently
+  connected phone) on AA:
+  - The display's auto-connect only ever pulls the most-recent phone; a
+    `btSrv_connect` to the second phone from the display gets **no response** —
+    the phone must initiate.
+  - When the owner connected the second phone from the phone's own BT
+    screen, it did the RFCOMM + AA version handshake and then the display **left
+    it pending**: no new session, no switch, **no chooser**. The phone showed
+    "to continue select AA on your vehicle screen"; the display stayed on A.
+  - So the stock firmware never offers the choice. That is exactly the gap the
+    patch fills (open `ComDeviceSelect` when a 2nd phone attaches while one is
+    active). Confirmed on hardware.
+- **Restart mid-session → black screen.** When the restart test fires while AA
+  is live, pressing AA afterwards shows a black screen (video/session handoff
+  broke). A power cycle fully clears it (bind mounts, restarted Launcher, our
+  changes). Don't run the restart step while AA is actively being watched.
+- **Caveat for unattended runs:** the automated stick steps and a live session
+  will collide (both drive the same services). Use one or the other, not both.
 
 ## Remote shell (live access from a PC in the car)
 

@@ -21,6 +21,8 @@ rc=0
 for t in "$USBDIR"/*/test_*.sh; do
 	dir=${t%/*}
 	echo "=== ${dir##*/}/${t##*/} in $IMAGE"
-	"$run" run --rm -v "$dir:/t:ro" "$IMAGE" sh "/t/${t##*/}" || rc=1
+	# self-bounded inside the container so a hang cannot wedge the run
+	"$run" run --rm -v "$dir:/t:ro" "$IMAGE" \
+		sh -c "timeout -t 200 sh /t/${t##*/}" || rc=1
 done
 exit $rc
