@@ -102,6 +102,33 @@ check "bind_copy: binds the copy over the original" \
 	test "$(cat "$U/mount.args" 2>/dev/null)" = "-o bind $U/patch/libx.so $U/app/libx.so"
 unset -f mount
 
+# load_chooser_patch: binds the patched lib from the stick, then restart_launcher
+# bails here (no pidof/Launcher on a PC), so we check the bind step only.
+mkdir -p "$U/lcp_usb" "$U/lcp_out"
+echo "patched" > "$U/lcp_usb/libandroidautomodule.so"
+# shellcheck disable=SC2030,SC2034 # USB/OUT/PATCH_DIR read by sourced load_chooser_patch
+(
+	USB=$U/lcp_usb; OUT=$U/lcp_out; PATCH_DIR=$U/lcp_patch
+	mount() { echo "$*" >> "$U/lcp.mount"; }
+	load_chooser_patch
+)
+tgt=/tmp/sp/application/lib/module/libandroidautomodule.so
+check "load_chooser_patch: copies the patched lib to the patch dir" \
+	cmp -s "$U/lcp_usb/libandroidautomodule.so" "$U/lcp_patch/libandroidautomodule.so"
+check "load_chooser_patch: bind-mounts the patched lib over the stock one" \
+	test "$(cat "$U/lcp.mount" 2>/dev/null)" = "-o bind $U/lcp_patch/libandroidautomodule.so $tgt"
+check "load_chooser_patch: logs that it bound the patch" grep -q 'bound patched lib' "$U/lcp_out/chooser_patch.txt"
+# shellcheck disable=SC2030,SC2034 # USB/OUT read by sourced load_chooser_patch
+(
+	USB=$U/empty_usb; OUT=$U/lcp_out2
+	mkdir -p "$U/empty_usb" "$U/lcp_out2"
+	mount() { echo "SHOULD-NOT-RUN" >> "$U/lcp.mount2"; }
+	load_chooser_patch
+)
+check "load_chooser_patch: skips with no patched lib on the stick" \
+	grep -q 'no patched lib' "$U/lcp_out2/chooser_patch.txt"
+check "load_chooser_patch: does not bind-mount when skipping" test ! -e "$U/lcp.mount2"
+
 # bluetooth_server, driven through "service call spbluetooth" (binder)
 cat > "$U/btlog" <<'EOF'
 01-01 00:00:09.219 D/BlueToothImpl(  703): [btSrv_getConnectionState:1012] pstBtAddr(02:11:22:d3:44:55) eProfile=0 State=2.

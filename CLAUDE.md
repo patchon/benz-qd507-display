@@ -440,6 +440,31 @@ damage). Two ways to get there, next:
 
 Evidence: `usb/results/aa_diag_run*/chooser_patch_test_console.txt` (gitignored).
 
+## Clean-boot test option — BUILT (2026-11-22)
+
+`gemn_auto.sh` gained `load_chooser_patch` + the `patch_chooser` stick flag, to
+load the chooser patch at boot instead of mid-session (the mid-session restart
+breaks AA activation; see above). The restart sequence is now the reusable
+`restart_launcher` (placeholder → stop → start → kill stale sessions), shared by
+`restart_test` and `load_chooser_patch`.
+
+- **Stick needs:** `patch_chooser` (flag, consumed via take_flag — one load per
+  boot) and `libandroidautomodule.so` (the patched copy from
+  `make_chooser_patch.py`).
+- **At boot** (~9 s, before AA settles) it bind-mounts the patched lib over the
+  stock one and restarts the Launcher via `restart_launcher`, logging to
+  `chooser_patch.txt` and the new Launcher's maps.
+- **Caveat:** this is still a restart, just an early one. If the switch still
+  fails with `take activation source fail`, the restart itself (not timing) is the
+  cause, and the definitive clean-boot test is flashing a patched `spapp`.
+- Tests cover `load_chooser_patch` (binds the patched lib; skips with none) under
+  busybox 1.29.3, dash and macOS.
+
+**Next test (remote shell):** stick with `patch_chooser` + patched lib, boot,
+then connect a second phone, tap AA → chooser → pick the other phone → does it
+switch (no `take activation source fail`)? If yes, the patch is fully working and
+we flash `spapp` for a permanent install. If no, go straight to flashing to test.
+
 ## Chooser patch — the one-byte change (reference)
 
 `usb/patches/make_chooser_patch.py` makes the chooser appear with two phones.

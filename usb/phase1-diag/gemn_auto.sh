@@ -13,6 +13,10 @@
 #   connect_second_phone  2.5 min in: while one phone is connected, ask
 #                         bluetooth_server to connect the other paired phone
 #                         (second_phone_test)
+#   patch_chooser         at boot: bind-mount the chooser-patched
+#                         libandroidautomodule.so from the stick (which must also
+#                         hold it) and restart the Launcher, to test the chooser
+#                         from a near-clean state (load_chooser_patch)
 #   restart_launcher      6 min in: restart the Launcher with unchanged copies
 #                         of the libraries a patch would replace bind-mounted
 #                         from /tmp, its console output saved to
@@ -279,14 +283,14 @@ hold_launcher_name() {
 	echo $!
 }
 
-# The patch loop, once and with unchanged libraries: bind-mount copies over
-# PATCH_LIBS, restart the Launcher with its own environment and argv, end the
-# stale AA session, and record in restart.txt whether the new process mapped
-# the copies. Bails out before touching the Launcher if devicewatcher would
-# not see the placeholder.
-restart_test() {
-	log=$OUT/restart.txt
-	echo "restart test $(stamp)" >> "$log"
+# restart_launcher LOG: stop the one Launcher and start a fresh one with its own
+# environment and argv (any library bind-mounts must already be in place), keeping
+# devicewatcher satisfied with a placeholder, then clear stale aa_accessory
+# sessions so phones re-attach to the new Launcher. The new Launcher's console
+# goes to launcher_console.txt. Prints the new pid, or nothing if it bailed
+# (Launcher left untouched).
+restart_launcher() {
+	log=$1
 	pid=$(pidof Launcher)
 	case $pid in
 	'' | *' '*)
@@ -296,12 +300,6 @@ restart_test() {
 	tr '\0' '\n' < /proc/"$pid"/environ > "$OUT/restart_env.txt"
 	tr '\0' '\n' < /proc/"$pid"/cmdline > "$OUT/restart_argv.txt"
 	mask=$(proc_umask /proc/"$pid"/status)
-
-	for lib in $PATCH_LIBS; do
-		bind_copy "$lib" "$PATCH_DIR" >> "$log" 2>&1 && echo "bound copy over $lib" >> "$log"
-	done
-	mount > "$OUT/mount_after_bind.txt" 2>&1
-
 	hold=$(hold_launcher_name "$PATCH_DIR" /bin/busybox)
 	sleep 1
 	if ! pgrep Launcher | grep -qx "$hold"; then
@@ -320,13 +318,28 @@ restart_test() {
 	echo "started Launcher $new $(stamp)" >> "$log"
 	sleep 5
 	kill "$hold" 2>/dev/null
-	# Run 2: the old session's aa_accessory_service outlives the Launcher and
-	# the phone hangs on "connecting". End it so the phone starts a new session
-	# that the new Launcher sees from the beginning.
+	# Run 2: the old session's aa_accessory_service outlives the Launcher and the
+	# phone hangs on "connecting". End it so the phone starts a new session that
+	# the new Launcher sees from the beginning.
 	ps > "$OUT/ps_restart.txt" 2>&1
 	for acc in $(aa_session_pids); do
 		stop_pid "$acc" 5 && echo "stopped stale aa_accessory_service $acc $(stamp)" >> "$log"
 	done
+	echo "$new"
+}
+
+# The patch loop, once and with unchanged libraries: bind-mount copies over
+# PATCH_LIBS, restart the Launcher, and record in restart.txt whether the new
+# process mapped the copies (a self-test of the bind-mount + restart harness).
+restart_test() {
+	log=$OUT/restart.txt
+	echo "restart test $(stamp)" >> "$log"
+	for lib in $PATCH_LIBS; do
+		bind_copy "$lib" "$PATCH_DIR" >> "$log" 2>&1 && echo "bound copy over $lib" >> "$log"
+	done
+	mount > "$OUT/mount_after_bind.txt" 2>&1
+	new=$(restart_launcher "$log")
+	[ -n "$new" ] || return
 	sleep 20
 	bt_states "after restart"
 	if kill -0 "$new" 2>/dev/null; then
@@ -336,6 +349,41 @@ restart_test() {
 			| grep ' r-xp ' >> "$log"
 	else
 		echo "Launcher $new died within 30 s; devicewatcher reboots the display" >> "$log"
+	fi
+}
+
+# load_chooser_patch: bind-mount the chooser-patched libandroidautomodule.so from
+# the stick over the stock one and restart the Launcher so it loads the patch.
+# Run early at boot (patch_chooser flag) to get as close to a clean state as
+# possible: a mid-session restart breaks AA activation (take activation source
+# fail), so the earlier this runs, the better the chance the switch works. The
+# stick must hold libandroidautomodule.so (the patched copy).
+load_chooser_patch() {
+	log=$OUT/chooser_patch.txt
+	lib=$USB/libandroidautomodule.so
+	tgt=/tmp/sp/application/lib/module/libandroidautomodule.so
+	echo "load chooser patch $(stamp)" >> "$log"
+	if [ ! -f "$lib" ]; then
+		echo "no patched lib ($lib) on the stick: skipped" >> "$log"
+		return
+	fi
+	mkdir -p "$PATCH_DIR"
+	cp "$lib" "$PATCH_DIR/libandroidautomodule.so"
+	if mount -o bind "$PATCH_DIR/libandroidautomodule.so" "$tgt" >> "$log" 2>&1; then
+		echo "bound patched lib over $tgt $(stamp)" >> "$log"
+	else
+		echo "bind-mount failed: skipped" >> "$log"
+		return
+	fi
+	new=$(restart_launcher "$log")
+	[ -n "$new" ] || return
+	sleep 15
+	if kill -0 "$new" 2>/dev/null; then
+		cat /proc/"$new"/maps > "$OUT/launcher_maps_chooser_$new.txt"
+		echo "Launcher $new up with patch; mapping (device 00:xx = patched copy):" >> "$log"
+		grep libandroidautomodule "$OUT/launcher_maps_chooser_$new.txt" | grep ' r-xp ' >> "$log"
+	else
+		echo "Launcher $new died; devicewatcher reboots the display" >> "$log"
 	fi
 }
 
@@ -387,6 +435,8 @@ remote_shell_server() {
 collect() {
 	echo "started $(stamp)" > "$OUT/STARTED"
 	[ -e "$USB/remote_shell" ] && remote_shell_server &
+	# load the chooser patch as early as possible (before AA settles)
+	take_flag "$USB/patch_chooser" && load_chooser_patch
 
 	# --- static snapshot -------------------------------------------------
 	cat /proc/version /proc/cpuinfo /proc/meminfo > "$OUT/sys.txt" 2>&1
