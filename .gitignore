@@ -15,3 +15,6 @@ usb/results/
 
 # Remote-shell token (also goes on the stick); never commit
 usb/secrets/
+
+# Patched vendor config (regenerate with make_two_phone_config.sh)
+usb/patches/bluetooth_config.xml

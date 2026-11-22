@@ -405,6 +405,50 @@ a root shell.
 - **Tests:** the end-to-end remote checks (real `tcpsvd`/`nc` on 127.0.0.1) run
   only in `usb/test_busybox.sh`.
 
+## Chooser patch: build plan (config-first)
+
+Goal: when a second phone is present, show the phone chooser instead of leaving
+it pending. The UI already exists; prefer config over binary patching.
+
+**What already exists in the firmware** (so the chooser may need little code):
+- `ComDeviceSelect` chooser, shown by `BaseControl::showDeviceSelectDialog(type,
+  state)` for state 2 (notes above).
+- `AndroidAutoModule::sendAADeviceActiviteStateSignal(QString, SelectDialogState)`
+  — a signal already carrying a chooser state.
+- `AndroidAutoModuleImpl::getAADevActivitedState()` @0x27918 already returns
+  0/2/4 (2 = show chooser); it reads `AOADeviceManager::size()` and
+  `getCurActivatedMD()`.
+- Decision point for a new attach: `AndroidAutoModuleImpl::attached()` @0x2b504;
+  activation via `internalActivateRequest()` @0x24ea0; per-phone switch via
+  `changeAADeviceConnectState()` @0x25b08. `setAutoActiveWifiAAMode(bool)`
+  @0x24e08 controls the auto-activate-one-wireless-phone behaviour.
+
+**Phase 1 — config (no binary patching), `usb/patches/make_two_phone_config.sh`:**
+Patch `bluetooth_config.xml` (the runtime config; `bt_init_client` is started
+with it) to auto-connect both phones at boot: `AutoConnectDeviceNum` 1→2,
+`AutoConnStopCond` 1→0, and `AutoConnType` 0→1 **only if** the live runtime
+value is still 0 (the shipped XML says 0 = disabled, yet auto-connect runs, so
+read the runtime value first). Bind-mount the patched file over
+`/tmp/sp/application/etc/bluetooth/bluetooth_config.xml` and restart the bt
+stack (or reboot with the stick). Then test live: do both phones auto-connect,
+and does tapping the AA icon with two online show the chooser
+(`getAADevActivitedState` → 2)?
+
+**Phase 2 — only if the chooser still does not appear:** the small binary patch
+from the "Two-phone AA patch plan" section (make `attached()`'s already-active
+path emit `sendAADeviceActiviteStateSignal` with the chooser state, or make
+`getAADevActivitedState` return 2 when ≥2 are online). Develop it live via the
+remote shell: bind-mount the patched lib, restart the Launcher, observe.
+
+**On the owner's question (manual vs automatic):** the chooser pops up
+automatically once the second phone *attaches* (completes its AA handshake). The
+second phone must first *connect* over Bluetooth; today that needs a manual tap
+on the phone (it did not auto-reconnect, and the car auto-connects only one).
+Phase 1 aims to remove that manual tap by having the car connect both.
+
+**macOS RE tools:** put binutils + llvm on PATH first:
+`export PATH="/opt/homebrew/opt/binutils/bin:/opt/homebrew/opt/llvm/bin:$PATH"`
+
 ## Tooling on this machine
 
 The tools need `readelf`, `nm`, `llvm-objdump`, `7z` and Python 3. On the Linux
