@@ -405,7 +405,42 @@ a root shell.
 - **Tests:** the end-to-end remote checks (real `tcpsvd`/`nc` on 127.0.0.1) run
   only in `usb/test_busybox.sh`.
 
-## Chooser patch — BUILT, ready to test (2026-11-22)
+## Chooser patch — TESTED LIVE: chooser works; switch blocked by restart damage (2026-11-22)
+
+Loaded the patched `libandroidautomodule.so` live (bind-mount over the original +
+Launcher restart) with two phones online. Results from the Launcher console:
+
+- **The chooser works.** With two online AA devices, tapping AA produced
+  `showDeviceSelectDialog 2` (the chooser state) and the popup appeared listing
+  both phones. Exactly the patched path: active case → size logic → state 2.
+- **Selecting a phone invokes the real switch:** `changeAADeviceConnectState
+  "<pixel9>"` → `internalActivateRequest`. The patch + existing UI wire up end to
+  end.
+- **But the switch's activation fails:** `take activation source fail!` (12×).
+  This is **restart damage**, not the patch — `internalActivateRequest` is stock
+  code and fails only because the mid-session Launcher restart leaves AA's
+  activation/resource state broken (same root cause as the earlier black screen).
+  Auto-activation of one phone works after killing the stale session; only the
+  switch-to-the-other fails.
+- **Also learned:** the second phone stays *pending*, not online, so size stays 1
+  — UNTIL the stale `aa_accessory_service` is killed, which makes BOTH phones
+  re-attach as online (`get online devices: Pixel 9 Pro + Pixel 11 Pro`). So the
+  two-online state the chooser needs only appears after clearing the stale session.
+
+**Verdict:** the one-byte patch is validated for showing the chooser. The switch
+can only be confirmed on a **clean boot** (patch loaded at boot, no restart
+damage). Two ways to get there, next:
+1. **Test:** add a `patch_chooser` opt-in to `gemn_auto.sh` that, early at boot
+   (~9 s, before AA sessions settle), bind-mounts the patched lib, restarts the
+   Launcher, and kills stale sessions — aiming for a clean patched Launcher
+   without mid-session damage. Reversible (no flag = stock).
+2. **Permanent install:** flash a patched `spapp` partition (the patch is one byte
+   in that squashfs). Loads cleanly at boot, no restart. Riskier; keep the stock
+   image to re-flash.
+
+Evidence: `usb/results/aa_diag_run*/chooser_patch_test_console.txt` (gitignored).
+
+## Chooser patch — the one-byte change (reference)
 
 `usb/patches/make_chooser_patch.py` makes the chooser appear with two phones.
 **One byte**, in `libandroidautomodule.so`, verified by disassembly:
