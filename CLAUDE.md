@@ -440,6 +440,38 @@ damage). Two ways to get there, next:
 
 Evidence: `usb/results/aa_diag_run*/chooser_patch_test_console.txt` (gitignored).
 
+## Clean-boot test RESULT: chooser works, switch fails on its own (2026-11-22)
+
+Ran `patch_chooser` at boot: patch bound at uptime 10.6 s, Launcher restarted at
+12.9 s, stale session cleared at 19 s, Pixel 11 activated cleanly (**no** take-
+activation-fail at boot). Then two phones online, tapped AA:
+
+- ✅ **Chooser appears on a clean boot too** — the one-byte patch is solid.
+- ❌ **The switch fails, and it is NOT restart damage.** Selecting a phone →
+  `changeAADeviceConnectState` → `internalActivateRequest` → **`take activation
+  source fail!`** (console line 2146), then `[AndroidAutoSubServiceController]
+  wait <oldsession> exit, number j = 1..502` spin-waiting for the old session;
+  the handoff never completes and no phone ends up active. Same failure as the
+  mid-session test, so the restart was never the cause.
+- ⚠️ The log showed `AA try to activate Device Name: Pixel 11 Pro` (the already-
+  active phone) when the user meant the other one — the chooser's selection→device
+  mapping may also be wrong.
+
+**So there are two problems, and the chooser was only the first:**
+1. Show the chooser — DONE (one-byte patch, validated).
+2. Make the switch work — OPEN. Needs RE of the activation handoff:
+   - `internalActivateRequest` @0x24ea0 — what "activation source" it takes and why
+     line 2146 fails when another phone holds it.
+   - `changeAADeviceConnectState` @0x25b08 — the exit-current-then-activate-target
+     sequence and the `AndroidAutoSubServiceController` wait-for-exit loop.
+   - How the chooser (`ComDeviceSelect`) maps the tapped row to a device id, since
+     it activated the active phone, not the selected one.
+   - Compare with how `libdevice.so` (the device activity) drives the same switch —
+     it may do a step (release source / set pending) before calling
+     `changeAADeviceConnectState` that the chooser path skips.
+
+Console evidence: `usb/results/aa_diag_run11_*/launcher_console.txt` (gitignored).
+
 ## Clean-boot test option — BUILT (2026-11-22)
 
 `gemn_auto.sh` gained `load_chooser_patch` + the `patch_chooser` stick flag, to
