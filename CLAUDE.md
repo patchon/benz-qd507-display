@@ -405,10 +405,40 @@ a root shell.
 - **Tests:** the end-to-end remote checks (real `tcpsvd`/`nc` on 127.0.0.1) run
   only in `usb/test_busybox.sh`.
 
-## Chooser patch: build plan (config-first)
+## Live session 2 (2026-11-22, three phones): config is a dead end
+
+Tested over the remote shell, fresh boot, three phones paired (Pixel 11/9/8):
+
+- **Runtime auto-connect is OFF** (`AutoConnType=0`, `AutoConnectDeviceNum=1`),
+  yet the Pixel 11 still connected — so phones connect by **reconnecting
+  themselves**, not because the car dials them. Only the Pixel 11 auto-reconnected;
+  the 8 and 9 did not.
+- **The car cannot pull a phone in.** `btSrv_connect` (code 15) to both idle
+  phones, profiles 2/0/3, got **no response** (logged, no RFCOMM, state stays 0) —
+  seen in two separate sessions. The config idea (`AutoConnType=1` = auto-connect
+  all bonded) uses this *same* outgoing-connect mechanism, so **Phase 1 config
+  cannot make the idle phones connect. Abandoned.** Hands-free multi-phone needs a
+  **phone-side** "connect automatically" setting per phone, which is the owner's
+  call, not ours.
+- **Chooser still does not fire with a second phone pending.** The owner connected
+  the Pixel 8 from the phone (phone-initiated works): it did the RFCOMM + AA
+  version handshake, then the display **left it pending** (one session, no switch).
+  Tapping the AA icon just returned to the Pixel 11 — no choice. There is **no
+  device-list anywhere in the menus** either, though the switch code
+  (`changeAADeviceConnectState`) exists. So the chooser **must** be patched in.
+- `getAADevActivitedState()` @0x27918 structure: `AOADeviceManager::size()` in r9;
+  `size==1` path auto-activates the single phone (returns 4); with one active it
+  returns 0 ("a phone active") so the home screen shows no chooser. The patch must
+  make it return 2 (chooser) when a second device is online, or make `attached()`
+  emit `sendAADeviceActiviteStateSignal` with the chooser state. **This is the only
+  remaining path and is now Phase 1.** Build at the desk, test live (bind-mount the
+  patched lib, restart the Launcher, tap AA) — ~10 min over the remote shell.
+
+## Chooser patch: build plan (binary patch — config path abandoned, see above)
 
 Goal: when a second phone is present, show the phone chooser instead of leaving
-it pending. The UI already exists; prefer config over binary patching.
+it pending. The UI already exists. (The config auto-connect idea below was tried
+and abandoned — see "Live session 2"; kept for the function map.)
 
 **What already exists in the firmware** (so the chooser may need little code):
 - `ComDeviceSelect` chooser, shown by `BaseControl::showDeviceSelectDialog(type,
