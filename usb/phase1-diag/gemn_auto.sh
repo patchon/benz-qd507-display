@@ -22,11 +22,15 @@
 #                         from /tmp, its console output saved to
 #                         launcher_console.txt, then end the stale AA session
 #                         (restart_test)
+#   flash_spapp           at boot: write spapp_patched.img (the stick must hold
+#                         it; md5 checked) to the spapp partition, only the
+#                         erase blocks that differ, verify, reboot (write_spapp)
+#   restore_spapp         the same with spapp_stock.img: back to stock
 #   remote_shell          not renamed: while it is on the stick (with a
 #                         remote_token file), serve a root shell on the car
 #                         hotspot for a PC that sends the token first
 #                         (remote_shell_server; client: remote.sh)
-# Nothing persists: a power cycle undoes it.
+# Nothing else persists: a power cycle undoes it.
 #
 # Insert the stick before power-on: the script then starts ~9 s after boot and
 # the capture covers which phone connects first. The clock reads 1970 until
@@ -427,6 +431,103 @@ load_chooser_patch() {
 	fi
 }
 
+# --- spapp flashing ------------------------------------------------------
+# spapp (/application) is squashfs read raw from NAND partition mtd11 (27 MiB,
+# 128 KiB erase blocks, no bad blocks seen). /dev/mtdblock11 erases and
+# rewrites a whole erase block per write, so changing only the blocks that
+# differ keeps the window in which a power cut could leave a block erased to
+# the blocks that actually change (one for the chooser patch).
+SPAPP_DEV="${SPAPP_DEV:-/dev/mtdblock11}"
+SPAPP_BLOCK=131072
+SPAPP_STOCK_MD5=c86f4ed48fe6a56cc623543a51eab7c2
+SPAPP_PATCHED_MD5=b015cc32b0cb0964226401fb12ac0825
+
+# md5_of FILE: its md5 in hex (md5sum on the display, md5 on macOS)
+md5_of() {
+	if command -v md5sum >/dev/null 2>&1; then
+		md5sum < "$1" | cut -d' ' -f1
+	else
+		md5 -q "$1"
+	fi
+}
+
+# read_block FILE BS I LEN: LEN bytes of block I. Caches are dropped first
+# (where allowed) so a read-back comes from the flash, not the page cache.
+read_block() {
+	sync
+	echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+	dd if="$1" bs="$2" skip="$3" count=1 2>/dev/null | head -c "$4"
+}
+
+# write_block IMAGE DEV BS I: copy block I of IMAGE to the same place on DEV
+write_block() {
+	dd if="$1" of="$2" bs="$3" skip="$4" seek="$4" count=1 conv=notrunc 2>/dev/null
+	sync
+}
+
+# block_matches IMAGE DEV BS I LEN: block I is the same on both
+block_matches() {
+	read_block "$2" "$3" "$4" "$5" > "$TMPDIR_SB/dev"
+	dd if="$1" bs="$3" skip="$4" count=1 2>/dev/null | cmp -s - "$TMPDIR_SB/dev"
+}
+
+# sync_blocks IMAGE DEV BS: make DEV start with IMAGE, rewriting only the
+# BS-byte blocks that differ and reading each one back. Prints "block I
+# written" per block and a summary; false at the first block that reads back
+# wrong. Bytes on DEV past the end of IMAGE are left alone.
+sync_blocks() {
+	size=$(wc -c < "$1")
+	size=$((size))
+	blocks=$(((size + $3 - 1) / $3))
+	TMPDIR_SB=$(mktemp -d) || return 1
+	i=0
+	written=0
+	while [ "$i" -lt "$blocks" ]; do
+		len=$3
+		[ $(((i + 1) * $3)) -gt "$size" ] && len=$((size - i * $3))
+		if ! block_matches "$1" "$2" "$3" "$i" "$len"; then
+			write_block "$1" "$2" "$3" "$i"
+			if ! block_matches "$1" "$2" "$3" "$i" "$len"; then
+				rm -rf "$TMPDIR_SB"
+				echo "block $i verify failed"
+				return 1
+			fi
+			echo "block $i written"
+			written=$((written + 1))
+		fi
+		i=$((i + 1))
+	done
+	rm -rf "$TMPDIR_SB"
+	echo "$written blocks written, $blocks checked"
+}
+
+# write_spapp IMAGE MD5 LOG [BS]: if IMAGE has the md5 MD5, sync it onto the
+# spapp partition and reboot once every changed block reads back right. A
+# placeholder keeps devicewatcher from rebooting mid-write if the Launcher is
+# down (it reboots when "pgrep Launcher" finds nothing).
+write_spapp() {
+	echo "write spapp $1 $(stamp)" >> "$3"
+	if [ ! -f "$1" ]; then
+		echo "no image $1: skipped" >> "$3"
+		return 1
+	fi
+	sum=$(md5_of "$1")
+	if [ "$sum" != "$2" ]; then
+		echo "md5 mismatch ($sum, want $2): skipped, nothing written" >> "$3"
+		return 1
+	fi
+	hold=$(hold_launcher_name "$PATCH_DIR" /bin/busybox 2>/dev/null)
+	if sync_blocks "$1" "$SPAPP_DEV" "${4:-$SPAPP_BLOCK}" >> "$3" 2>&1; then
+		echo "verified, rebooting $(stamp)" >> "$3"
+		sync
+		reboot
+	else
+		echo "VERIFY FAILED $(stamp)" >> "$3"
+		[ -n "$hold" ] && kill "$hold" 2>/dev/null
+		return 1
+	fi
+}
+
 # read_token FILE: the token in FILE if it is at least 16 hex digits
 read_token() {
 	t=$({ tr -d ' \r\n' < "$1"; } 2>/dev/null)
@@ -475,6 +576,9 @@ remote_shell_server() {
 collect() {
 	echo "started $(stamp)" > "$OUT/STARTED"
 	[ -e "$USB/remote_shell" ] && remote_shell_server &
+	# flash first, before anything else uses the partition; both reboot when done
+	take_flag "$USB/restore_spapp" && write_spapp "$USB/spapp_stock.img" "$SPAPP_STOCK_MD5" "$OUT/spapp.txt"
+	take_flag "$USB/flash_spapp" && write_spapp "$USB/spapp_patched.img" "$SPAPP_PATCHED_MD5" "$OUT/spapp.txt"
 	# load the chooser patch as early as possible (before AA settles)
 	take_flag "$USB/patch_chooser" && load_chooser_patch
 

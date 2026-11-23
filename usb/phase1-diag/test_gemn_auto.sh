@@ -283,6 +283,56 @@ check "remote_gate: runs nothing after a wrong token" test ! -e "$U/pwned"
 gate '' '' "touch $U/pwned" exit > /dev/null
 check "remote_gate: refuses everything without a token" test ! -e "$U/pwned"
 
+# sync_blocks: a 4-block "partition" (plain file) with 16-byte blocks and an
+# image of 3.5 blocks; bytes past the image's end must stay untouched
+printf 'AAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBCCCCCCCCCCCCCCCCDDDDDDDD' > "$U/img"
+printf 'AAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBCCCCCCCCCCCCCCCCDDDDDDDDtailtail' > "$U/same"
+printf 'AAAAAAAAAAAAAAAAbBBBBBBBBBBBBBBBCCCCCCCCCCCCCCCCDDDDDDDxtailtail' > "$U/dev"
+cp "$U/same" "$U/same.orig"
+sync_blocks "$U/img" "$U/same" 16 > "$U/sb.same"; rc=$?
+check "sync_blocks: true for a partition that already matches" test "$rc" = 0
+check "sync_blocks: writes nothing when it matches" grep -q '^0 blocks written' "$U/sb.same"
+check "sync_blocks: leaves a matching partition as it was" cmp -s "$U/same" "$U/same.orig"
+sync_blocks "$U/img" "$U/dev" 16 > "$U/sb.dev"; rc=$?
+check "sync_blocks: true after rewriting changed blocks" test "$rc" = 0
+check "sync_blocks: rewrites exactly the changed blocks (1 and the short last one)" \
+	test "$(grep -c '^block' "$U/sb.dev")" = 2 -a "$(grep '^block' "$U/sb.dev" | cut -d' ' -f2 | tr '\n' ' ')" = "1 3 "
+check "sync_blocks: the partition then starts with the image, bytes after it untouched" \
+	cmp -s "$U/same.orig" "$U/dev"
+# a write that does not reach the flash must be caught by the read-back
+cp "$U/same.orig" "$U/dev2"
+printf 'X' | dd of="$U/dev2" bs=1 seek=20 conv=notrunc 2>/dev/null
+(
+	write_block() { :; }
+	sync_blocks "$U/img" "$U/dev2" 16
+) > "$U/sb.fail"; rc=$?
+check "sync_blocks: false when a block reads back wrong" test "$rc" != 0
+check "sync_blocks: says which block failed" test "$(tail -n 1 "$U/sb.fail")" = "block 1 verify failed"
+
+# write_spapp: only an image with the expected md5 is written, then reboot
+cp "$U/same.orig" "$U/dev3"
+good=$(md5_of "$U/img")
+# shellcheck disable=SC2030,SC2034 # SPAPP_DEV is read by write_spapp
+(
+	SPAPP_DEV=$U/dev3
+	reboot() { echo rebooted >> "$U/ws.reboot"; }
+	write_spapp "$U/img" 0123456789abcdef0123456789abcdef "$U/ws.log" 16
+)
+check "write_spapp: refuses an image whose md5 does not match" grep -q 'md5 mismatch' "$U/ws.log"
+check "write_spapp: does not touch the partition then" cmp -s "$U/dev3" "$U/same.orig"
+check "write_spapp: does not reboot then" test ! -e "$U/ws.reboot"
+printf 'Z' | dd of="$U/dev3" bs=1 seek=40 conv=notrunc 2>/dev/null
+# shellcheck disable=SC2031,SC2034
+(
+	SPAPP_DEV=$U/dev3
+	reboot() { echo rebooted >> "$U/ws.reboot"; }
+	write_spapp "$U/img" "$good" "$U/ws.log2" 16
+)
+check "write_spapp: writes an image with the right md5" cmp -s "$U/dev3" "$U/same.orig"
+check "write_spapp: logs the verified write" grep -q '1 blocks written' "$U/ws.log2"
+check "write_spapp: reboots after a verified write" grep -q rebooted "$U/ws.reboot"
+check "write_spapp: refuses a missing image" not write_spapp "$U/none.img" "$good" "$U/ws.log3" 16
+
 h=$(hold_launcher_name "$U/hold" "$(command -v sleep)")
 sleep 1
 check "hold_launcher_name: runs with Launcher in argv[0]" args_of_has "$h" '/Launcher/sleep 600'

@@ -440,6 +440,41 @@ damage). Two ways to get there, next:
 
 Evidence: `usb/results/aa_diag_run*/chooser_patch_test_console.txt` (gitignored).
 
+## INSTALLED: chooser patch flashed to spapp (2026-11-23)
+
+The car now runs the patch from flash; no stick, no restart needed. Verified
+on the car after a reboot (run 21): the original Launcher (pid 717) maps
+`libandroidautomodule.so` from `102:0b` (blockrom11) with the patched md5, no
+bind mounts, no resource exceptions, and the chooser switched Pixel 11 → Pixel 9
+→ Pixel 11 (`switchDevice` at 1:34 and 1:46).
+
+- **Image:** `sh usb/patches/make_spapp_image.sh` → `usb/patches/spapp_patched.img`
+  (md5 `b015cc32…`; stock `spapp_stock.img` md5 `c86f4ed4…`, both gitignored).
+  It dumps stock with `unsquashfs -pf`, swaps the lib bytes in the dump, rebuilds
+  with the stock options (lzo1x_999 level 9, 32 KiB blocks, no exports,
+  mkfs-time 1770262022). Check: the unmodified dump rebuilds to stock byte for byte.
+  The patched image differs from stock in 2 bytes, inside one erase block (155).
+- **Storage:** SPI-NAND, `spapp` = `mtd11` (27 MiB, 128 KiB erase blocks, 0 bad
+  blocks), squashfs read raw through `blockrom11`. Before flashing, the car's
+  partition was byte-identical to `extracted/parts/spapp.img`. The display has
+  `nanddump`/`nandwrite` but no erase tool; `/dev/mtdblock11` erases and writes
+  per block itself.
+- **How it was flashed (live, remote shell):** images on the stick, md5-checked on
+  the display; dry run with `block_matches` (only block 155 differs);
+  `sync_blocks spapp_patched.img /dev/mtdblock11 131072` (writes only differing
+  blocks, reads each back after dropping caches); independent check with
+  `nanddump -s $((155*131072)) -l 131072` (**not** `-o`: in BusyBox `-o` *adds*
+  OOB) and md5 of the used region; then reboot.
+- **Stick flags for later:** `flash_spapp` (writes `spapp_patched.img`) and
+  `restore_spapp` (writes `spapp_stock.img`) run first at boot, refuse an image
+  with the wrong md5, write only differing blocks, verify, reboot
+  (`write_spapp`). **To go back to stock:** stick with `spapp_stock.img` + an
+  empty `restore_spapp` file, power on.
+- **A vendor firmware update** (GEMINI_PACK / ISP) rewrites spapp and drops the
+  patch; a different version needs the patch re-made against its lib.
+- `untake fail` on MainScreen/MainAudio when a phone exits is stock and harmless
+  (the module releases twice).
+
 ## TWO-PHONE SWITCH WORKS (run 18, live, 2026-11-23)
 
 Stick: `patch_chooser` + patched lib + the `restart_resourcemanager` fix.

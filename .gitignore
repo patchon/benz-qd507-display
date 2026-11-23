@@ -21,3 +21,6 @@ usb/patches/bluetooth_config.xml
 
 # Patched vendor lib (regenerate with make_chooser_patch.py)
 usb/patches/libandroidautomodule.so
+
+# spapp partition images, stock and patched (regenerate with make_spapp_image.sh)
+usb/patches/*.img
