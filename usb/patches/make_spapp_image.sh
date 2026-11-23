@@ -17,7 +17,7 @@ STOCK=extracted/parts/spapp.img
 LIB=extracted/fs/spapp/lib/module/libandroidautomodule.so
 PATCHED_LIB=usb/patches/libandroidautomodule.so
 STOCK_MD5=c86f4ed48fe6a56cc623543a51eab7c2
-PATCHED_MD5=b015cc32b0cb0964226401fb12ac0825
+PATCHED_MD5=e271c4462fb9cd4c63af6ac8505476e3
 # lzo1x_999 level 9, 32 KiB blocks, not exportable, image time of the release
 OPTS="-comp lzo -Xalgorithm lzo1x_999 -Xcompression-level 9 -b 32768
 -no-exports -noappend -mkfs-time 1770262022 -quiet -no-progress"
@@ -46,7 +46,8 @@ open(out, "wb").write(data)
 EOF
 # shellcheck disable=SC2086
 mksquashfs - "$W/patched.img" -pf "$W/patched.pf" $OPTS
-[ "$(md5_of "$W/patched.img")" = "$PATCHED_MD5" ] || { echo "patched image md5 differs from the flashed one"; exit 1; }
+got=$(md5_of "$W/patched.img")
+[ "$got" = "$PATCHED_MD5" ] || { echo "patched image md5 is $got, expected $PATCHED_MD5"; exit 1; }
 
 cp "$STOCK" usb/patches/spapp_stock.img
 cp "$W/patched.img" usb/patches/spapp_patched.img

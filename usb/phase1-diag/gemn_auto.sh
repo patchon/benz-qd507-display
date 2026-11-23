@@ -440,7 +440,7 @@ load_chooser_patch() {
 SPAPP_DEV="${SPAPP_DEV:-/dev/mtdblock11}"
 SPAPP_BLOCK=131072
 SPAPP_STOCK_MD5=c86f4ed48fe6a56cc623543a51eab7c2
-SPAPP_PATCHED_MD5=b015cc32b0cb0964226401fb12ac0825
+SPAPP_PATCHED_MD5=e271c4462fb9cd4c63af6ac8505476e3
 
 # md5_of FILE: its md5 in hex (md5sum on the display, md5 on macOS)
 md5_of() {
