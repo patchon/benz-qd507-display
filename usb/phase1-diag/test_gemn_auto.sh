@@ -218,6 +218,53 @@ echo "aa_manager_serv" > "$U/proc/124/comm"
 echo "sh" > "$U/proc/125/comm"
 check "aa_session_pids: finds the session process by its comm" test "$(aa_session_pids "$U/proc")" = 123
 
+# restart_resourcemanager, against a stub init: setprop ctl.stop/ctl.start set
+# the service state that getprop init.svc.* and service check report. STUCK
+# names a state the service never leaves (a ctl message init ignored).
+mkdir -p "$U/rmsdk"
+cat > "$U/rmsdk/setprop" <<EOF
+#!/bin/sh
+echo "\$*" >> "$U/rm.setprop"
+[ "\$(cat "$U/rm.state")" = "\$STUCK" ] && exit 0
+case \$1 in
+ctl.stop) echo stopped > "$U/rm.state" ;;
+ctl.start) echo running > "$U/rm.state" ;;
+esac
+EOF
+cat > "$U/rmsdk/getprop" <<EOF
+#!/bin/sh
+[ "\$1" = init.svc.resourcemanager ] && cat "$U/rm.state"
+EOF
+cat > "$U/rmsdk/service" <<EOF
+#!/bin/sh
+if [ "\$*" = "check ResourceManager" ] && [ "\$(cat "$U/rm.state")" = running ]; then
+	echo "Service ResourceManager: found"
+else
+	echo "Service \$2: not found"
+fi
+EOF
+chmod +x "$U/rmsdk/setprop" "$U/rmsdk/getprop" "$U/rmsdk/service"
+# rm_restart LOG [STUCK]: restart_resourcemanager with the stub, 2 s per wait
+rm_restart() {
+	echo running > "$U/rm.state"
+	: > "$U/rm.setprop"
+	# exported, not VAR=x prefixes: busybox ash does not pass a prefix on a
+	# function call to the commands the function runs
+	(export SDKBIN="$U/rmsdk" STUCK="${2:-}" RM_WAIT_SECONDS=2; restart_resourcemanager "$1")
+}
+check "restart_resourcemanager: true when it comes back" rm_restart "$U/rm.log"
+check "restart_resourcemanager: stops, then starts the init service" \
+	test "$(cat "$U/rm.setprop")" = "ctl.stop resourcemanager
+ctl.start resourcemanager"
+check "restart_resourcemanager: leaves it running" test "$(cat "$U/rm.state")" = running
+check "restart_resourcemanager: logs the restart" grep -q 'resourcemanager restarted' "$U/rm.log"
+check "restart_resourcemanager: false when it does not stop" not rm_restart "$U/rm.log2" running
+check "restart_resourcemanager: does not start it again when it did not stop" \
+	not grep -q ctl.start "$U/rm.setprop"
+check "restart_resourcemanager: logs that it did not stop" grep -q 'did not stop' "$U/rm.log2"
+check "restart_resourcemanager: false when it does not come back" not rm_restart "$U/rm.log3" stopped
+check "restart_resourcemanager: logs that it did not come back" grep -q 'did not come back' "$U/rm.log3"
+
 # remote shell: token file and the per-connection gate
 printf '0123456789abcdef0123456789abcdef\n' > "$U/token"
 check "read_token: a hex token of 32 digits" test "$(read_token "$U/token")" = 0123456789abcdef0123456789abcdef

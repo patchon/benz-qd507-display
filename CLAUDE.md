@@ -440,7 +440,94 @@ damage). Two ways to get there, next:
 
 Evidence: `usb/results/aa_diag_run*/chooser_patch_test_console.txt` (gitignored).
 
+## TWO-PHONE SWITCH WORKS (run 18, live, 2026-11-23)
+
+Stick: `patch_chooser` + patched lib + the `restart_resourcemanager` fix.
+`chooser_patch.txt`: `resourcemanager restarted` at 12.82 s, patched Launcher at
+12.85 s. No `resource exception` all boot; every Activation take succeeded.
+- Pixel 11 came up on AA by itself (Activation take at 25 s).
+- Pixel 9 connected from the phone's BT screen. Unlike before, it went
+  **online**, not pending (`get online devices: Pixel 9 Pro, Pixel 11 Pro`).
+- AA icon → chooser (`showDeviceSelectDialog 2`) → tap Pixel 9 →
+  `usr selects id <Pixel 9>` → `AA try to switch` → Pixel 11 exits
+  (5:29.7 untake) → 1 s → Activation `take success` (5:30.7) → Pixel 9 session
+  + MainScreen (5:36.3). About 7 s from tap to picture.
+- Switched back to the Pixel 11 the same way: take at 6:29.7, screen at 6:30.5.
+
+So the whole feature is: the one-byte chooser patch + a restart that keeps
+resourcemanager clean. The stock switch code and the chooser's row→id mapping
+are both fine (run 17's `AA try to switch Pixel 9 Pro` already showed the right
+id). Remaining: decide the permanent install (keep loading from the stick at
+boot, or flash a patched `spapp` so no restart is needed); optionally mark the
+active row in the chooser (tapping the active phone exits AA, stock behaviour).
+
+## ROOT CAUSE (2026-11-23): every restart poisons resourcemanager
+
+This supersedes the "NOT restart damage" verdicts and cause #1 below. `take
+activation source fail`, AA not coming back after a restart (runs 2, 5, 7) and
+the black AA screen are all **one bug in our restart method**, not in the
+firmware's switch logic.
+
+- **The failing call.** `internalActivateRequest` (reason 1, the switch path):
+  if the module's local `Activation` state is not 2, it calls `take()` on the
+  `Activation` `resourcemanager::ResourceHolder` (`this+0x18`, set up in
+  `initResourceHolder`; `this+0x8` = MainScreen, `this+0x10` = MainAudio). If
+  `take()` returns false, it logs `take activation source fail!`.
+  `CResourceHolder::take()` (`libresourcemanager_client.so`) is a synchronous
+  binder call to the `resourcemanager` daemon, so the daemon decides.
+- **The daemon** (`spsdk/bin/resourcemanager`, init service `resourcemanager`,
+  binder name `ResourceManager`; resources MainScreen, MainAudio, RearAudio,
+  Activation). When the owner of a taken resource dies, it logs
+  `update, taked owner disappear` and sets a per-resource exception flag
+  (`strb 1,[silo,#0x54]` @0x1aed2). `ResourceSilos::take` then refuses at once
+  with `resource exception`. **Only the silo constructor clears the flag**
+  (@0x1c794), so the resource stays dead until resourcemanager restarts (a reboot).
+- **Why every restart hit it.** The Launcher is resourcemanager's only client
+  (13 `associate` calls, all from the Launcher, in every run). It takes
+  MainScreen at ~8.8 s after boot and Activation when AA starts (~9.7–10.9 s).
+  Logcat for runs 1, 5 and 7: the restart is followed by
+  `[Activation]resource exception` + `[MainScreen]resource exception`, then every
+  take by the new Launcher's pid fails. The "clean-boot" restart at 12.9 s came
+  after both takes, so it was poisoned too. Pixel 11 still came up at boot,
+  presumably through a path that skips `take()` (the switch path cannot).
+- **Fix (built, tested off-car):** `restart_launcher` now calls
+  `restart_resourcemanager` between stopping the old Launcher and starting the new
+  one: `setprop ctl.stop resourcemanager`, wait for `init.svc.resourcemanager=stopped`,
+  `ctl.start`, wait for `running` and for `service check ResourceManager` to
+  report it found. If that fails it logs the failure and starts the Launcher
+  anyway (if the Launcher then dies, devicewatcher reboots the display).
+  Unit-tested against a stub init under BusyBox 1.29.3, dash and macOS sh.
+  Not yet run on the car.
+
+**The switch logic itself, decoded (stock, looks correct):**
+`AndroidAutoModuleImpl::changeAADeviceConnectState(id)` @0x25b08:
+1. target = `getDeviceWithBtMac(id)`, then `getCurActivatedMD()` and
+   `getCurActivatedBtMac()`. Logs `AA try to activate Device Name: <target>`.
+   This line names the **requested** phone.
+2. No phone active (name `"NULL"` or empty): `internalActivateRequest(target, 1)`.
+3. `id` = the active phone: logs `AA try to exit`, calls `pAaInstance->vfn+0xc8(1)`
+   (exit) and returns. **Tapping the active phone in the chooser ends AA.**
+4. Otherwise: logs `AA try to switch`, exits the current phone (same call), then
+   `sleep(1)`, then `internalActivateRequest(target, 1)`.
+
+The `wait <pid> exit, number j` loop is in `aa_manager_service` @0x1a154: it
+sends SIGTERM to the session process, polls `waitpid(WNOHANG)` 251 times with no
+sleep, then sends SIGKILL. So the old session is always gone quickly, and the
+1 s sleep should be enough once `take()` can succeed.
+
+**Next car test (remote shell or stick):** `patch_chooser` + patched lib, boot,
+check that `chooser_patch.txt` says `resourcemanager restarted`, connect the
+second phone, tap AA, pick the **non-active** row. Expect `AA try to switch` →
+no `take activation source fail` → the other phone comes up. Also check that
+`restart_launcher` now brings AA back after a restart (runs 2/5/7 never did).
+If the switch works, the remaining work is cosmetic (mark the active row) and the
+permanent install (flash `spapp`).
+
 ## Switch RE: findings (2026-11-22) — the switch is a multi-part problem
+
+> Superseded in part by "ROOT CAUSE (2026-11-23)" above: cause #1 below is wrong.
+> The resource is `Activation`, the take is refused by resourcemanager after the
+> restart, and the old session's exit is fast.
 
 Reverse-engineered the switch path across three libs. The "activation source" is
 concrete, and the failure has (at least) two independent causes.
@@ -491,6 +578,10 @@ disconnect A's Bluetooth on phone A; the display then auto-activates the single
 remaining phone (B). Clunky but works, since single-phone auto-activation is fine.
 
 ## Clean-boot test RESULT: chooser works, switch fails on its own (2026-11-22)
+
+> Corrected 2026-11-23: it **was** restart damage. The 12.9 s restart came after
+> the old Launcher had taken MainScreen and Activation, so resourcemanager had
+> flagged both as exceptions (see "ROOT CAUSE" above).
 
 Ran `patch_chooser` at boot: patch bound at uptime 10.6 s, Launcher restarted at
 12.9 s, stale session cleared at 19 s, Pixel 11 activated cleanly (**no** take-

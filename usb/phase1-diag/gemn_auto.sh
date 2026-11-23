@@ -283,9 +283,47 @@ hold_launcher_name() {
 	echo $!
 }
 
+# wait_until SECONDS CMD...: true as soon as CMD succeeds (checked every
+# second), false if it still fails after SECONDS
+wait_until() {
+	left=$1
+	shift
+	until "$@"; do
+		[ "$left" -gt 0 ] || return 1
+		sleep 1
+		left=$((left - 1))
+	done
+}
+rm_state_is() { [ "$("$SDKBIN"/getprop init.svc.resourcemanager)" = "$1" ]; }
+rm_registered() { "$SDKBIN"/service check ResourceManager | grep -q ': found'; }
+
+# restart_resourcemanager LOG: stop and start init's resourcemanager service,
+# between stopping the old Launcher and starting the new one. When a holder
+# dies while holding a resource, resourcemanager flags that resource
+# "exception" for good (only its constructor clears the flag), and every later
+# take() fails. The Launcher, its only client, takes MainScreen at ~9 s after
+# boot and Activation when AA starts, so without a fresh resourcemanager the
+# new Launcher gets "take activation source fail" (no AA, no phone switch) and
+# a black AA screen (runs 1, 5, 7). True once it is registered again.
+restart_resourcemanager() {
+	wait=${RM_WAIT_SECONDS:-10}
+	"$SDKBIN"/setprop ctl.stop resourcemanager
+	if ! wait_until "$wait" rm_state_is stopped; then
+		echo "resourcemanager did not stop $(stamp)" >> "$1"
+		return 1
+	fi
+	"$SDKBIN"/setprop ctl.start resourcemanager
+	if ! wait_until "$wait" rm_state_is running || ! wait_until "$wait" rm_registered; then
+		echo "resourcemanager did not come back $(stamp)" >> "$1"
+		return 1
+	fi
+	echo "resourcemanager restarted $(stamp)" >> "$1"
+}
+
 # restart_launcher LOG: stop the one Launcher and start a fresh one with its own
 # environment and argv (any library bind-mounts must already be in place), keeping
-# devicewatcher satisfied with a placeholder, then clear stale aa_accessory
+# devicewatcher satisfied with a placeholder and restarting resourcemanager in
+# between (restart_resourcemanager), then clear stale aa_accessory
 # sessions so phones re-attach to the new Launcher. The new Launcher's console
 # goes to launcher_console.txt. Prints the new pid, or nothing if it bailed
 # (Launcher left untouched).
@@ -313,6 +351,9 @@ restart_launcher() {
 		kill "$hold" 2>/dev/null
 		return
 	fi
+	# on failure start the Launcher anyway: if it then dies, devicewatcher
+	# reboots the display, which is a clean recovery
+	restart_resourcemanager "$log"
 	[ -n "$mask" ] && umask "$mask"
 	new=$(start_with "$OUT/restart_env.txt" "$OUT/restart_argv.txt" "$OUT/launcher_console.txt")
 	echo "started Launcher $new $(stamp)" >> "$log"
@@ -354,10 +395,9 @@ restart_test() {
 
 # load_chooser_patch: bind-mount the chooser-patched libandroidautomodule.so from
 # the stick over the stock one and restart the Launcher so it loads the patch.
-# Run early at boot (patch_chooser flag) to get as close to a clean state as
-# possible: a mid-session restart breaks AA activation (take activation source
-# fail), so the earlier this runs, the better the chance the switch works. The
-# stick must hold libandroidautomodule.so (the patched copy).
+# Runs at boot (patch_chooser flag). restart_launcher restarts resourcemanager,
+# which is what keeps AA activation (and the phone switch) working after the
+# restart. The stick must hold libandroidautomodule.so (the patched copy).
 load_chooser_patch() {
 	log=$OUT/chooser_patch.txt
 	lib=$USB/libandroidautomodule.so
