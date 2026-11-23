@@ -21,8 +21,10 @@ rc=0
 for t in "$USBDIR"/*/test_*.sh; do
 	dir=${t%/*}
 	echo "=== ${dir##*/}/${t##*/} in $IMAGE"
-	# self-bounded inside the container so a hang cannot wedge the run
-	"$run" run --rm -v "$dir:/t:ro" "$IMAGE" \
+	# self-bounded inside the container so a hang cannot wedge the run.
+	# z: relabel the mount so SELinux (Fedora) lets the container read it;
+	# without it every test fails with "Permission denied". Ignored on macOS.
+	"$run" run --rm -v "$dir:/t:ro,z" "$IMAGE" \
 		sh -c "timeout -t 200 sh /t/${t##*/}" || rc=1
 done
 exit $rc
