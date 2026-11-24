@@ -20,21 +20,17 @@ plus a run in a bare mdev-like environment against stub SDK tools).
 - The remote-shell live round trip is opt-in (`RUN_REMOTE_NET=1`): loopback in a
   podman container is flaky, and the token/gate logic is unit-tested without it.
 
-**Status (2026-11-23, evening): v2 of the patch is built, not yet on the car.**
-The goal is to switch Android Auto between two phones. The car runs patch v1
-(one byte) from flash; switching works, but v1 broke the single-phone "back to
-AA" tap. Patch v2 fixes that and makes a tap on the active phone in the chooser
-return to AA instead of ending the session; it is in the scripts, tested
-off-car, and on the USB stick (no flag armed). Next: load v2 with
-`patch_chooser` for one drive, check the three cases listed under "Chooser patch
-(reference)", then `flash_spapp` (see also "INSTALLED").
+**Status (2026-11-24): patch v2 is flashed and verified on the car. Done.**
+The goal was to switch Android Auto between two phones. v1 (one byte, flashed
+2026-11-23) switched phones but broke the single-phone "back to AA" tap. v2
+fixes that and makes a tap on the active phone in the chooser return to AA
+instead of ending the session. The owner tried v2 with `patch_chooser` on
+2026-11-24 and all three cases under "Chooser patch (reference)" passed. It was
+then flashed the same day (see "INSTALLED"). Nothing is left open.
 
-**`README.md` is written ahead of the facts** (owner's request, 2026-11-23): it
-says v2 is installed and working on the car, on the assumption that the car
-test will pass. This file is the one that tracks what is actually verified. If
-the car test fails, correct the README's status and "What you get" sections
-before it is pushed anywhere. `README.md` is the write-up for
-people: the problem, the fix and a how-to. Keep it in step with this file. The
+`README.md` is the write-up for people: the problem, the fix and a how-to. It
+was written ahead of the car test (owner's request, 2026-11-23); that test has
+since passed, so it is now accurate. Keep it in step with this file. The
 sections below are the working notes, oldest runs first; where an early run
 guessed at a cause, the text now points at the confirmed one.
 
@@ -425,16 +421,26 @@ a root shell.
 - **Tests:** the end-to-end remote checks (real `tcpsvd`/`nc` on 127.0.0.1) run
   only in `usb/test_busybox.sh`.
 
-## INSTALLED: chooser patch flashed to spapp (2026-11-23)
+## INSTALLED: chooser patch flashed to spapp (v1 2026-11-23, v2 2026-11-24)
 
-**What is on the car is patch v1** (lib md5 `5bd1e8b9…`, image md5 `b015cc32…`),
-flashed and verified as described here. The scripts now build **v2** (lib
-`78415991…`, image `e271c446…`), which is not flashed yet. v1 → v2 and
-stock → v2 both differ only inside erase block 155 (4760 bytes), so
-`flash_spapp` will again write that one block. The v1 numbers below are
-history.
+**What is on the car is patch v2** (lib md5 `78415991…`, image md5
+`e271c446…`). It replaced v1 (lib `5bd1e8b9…`, image `b015cc32…`); v1 → v2 and
+stock → v2 both differ only inside erase block 155 (4760 bytes).
 
-The car now runs the patch from flash; no stick, no restart needed. Verified
+**v2 flash (2026-11-24, live, remote shell, same method as v1 below):** stick
+image, `gemn_auto.sh` (`355c5247…`) and stock rollback image md5-checked on the
+display; flash region was `b015cc32…` (v1); dry run: only block 155 differs;
+detached `sync_blocks` → `block 155 written`, `1 blocks written, 163 checked`;
+region read back with caches dropped = `e271c446…`; `nanddump` of block 155 =
+image block 155 (`27a163c0…`). After reboot: Launcher pid 717 maps the lib from
+`102:0b`, lib md5 `78415991…`, no `aa_patch` mounts.
+- **Gotcha:** the image is 21340160 bytes = 162 full blocks + 106496, not 163
+  full blocks. A hand-written dry run that compares all 131072 bytes of block
+  162 reports it as different (the extra 24576 bytes are partition space past
+  the image). `sync_blocks` uses the short length; a manual loop must too.
+
+The v1 install, as verified then; the v1 numbers here are history. The car runs
+the patch from flash; no stick, no restart needed. Verified
 on the car after a reboot (run 21): the original Launcher (pid 717) maps
 `libandroidautomodule.so` from `102:0b` (blockrom11) with the patched md5, no
 bind mounts, no resource exceptions, and the chooser switched Pixel 11 → Pixel 9
@@ -484,9 +490,8 @@ Stick: `patch_chooser` + patched lib + the `restart_resourcemanager` fix.
 So the whole feature is: the one-byte chooser patch + a restart that keeps
 resourcemanager clean. The stock switch code and the chooser's row→id mapping
 are both fine (run 17's `AA try to switch Pixel 9 Pro` already showed the right
-id). The permanent install followed the same day (see "INSTALLED"). Still open
-and optional: mark the active row in the chooser (tapping the active phone
-exits AA, stock behaviour).
+id). The permanent install followed the same day (see "INSTALLED"). Tapping the
+active phone exited AA (stock behaviour); v2 makes it return to AA instead.
 
 ## ROOT CAUSE (2026-11-23): every restart poisons resourcemanager
 
@@ -583,7 +588,7 @@ hidden (AA's Exit tile), tapping the AA icon did nothing, because size==1 at
 0x27a02 returns 4 (`internalActivateRequest` is a no-op for an active phone:
 `Activation resource is already take`). Stock returned 0 there.
 
-**v2 (current scripts, two sites, not yet on the car).**
+**v2 (current scripts, two sites; flashed 2026-11-24).**
 
 Site 1, `getAADevActivitedState`, 0x27a22 stays stock:
 
@@ -625,9 +630,10 @@ branch (owner report 2026-11-23: tapping the active phone ended AA and left the
   `internalAndroidAutoHide` with (false, 2). Reason 1 also sets
   `mCurState+0xe8`, which nothing in this lib reads. The patch uses the
   `activatedSuccess()` form because that path runs at every session start.
-- **Assumption to test on the car:** that starting the activity this way while
-  the session is active but hidden brings AA back like the stock icon tap does
-  (that one goes through `ActivityManager` in `showDeviceSelectDialog` state 0).
+- **Confirmed on the car (2026-11-24, case 2 below):** starting the activity
+  this way while the session is active but hidden brings AA back like the stock
+  icon tap does (that one goes through `ActivityManager` in
+  `showDeviceSelectDialog` state 0).
 - The log line before the call still says `AA try to exit Device Name`.
 - Side effects: nothing in the UI can end a session any more through this
   function (also `DeviceControl` in `libdevice.so`, which has no menu entry).
@@ -648,10 +654,11 @@ Both sites:
   `e271c4462fb9cd4c63af6ac8505476e3` (pinned in `make_spapp_image.sh` and as
   `SPAPP_PATCHED_MD5` in `gemn_auto.sh`). The lib read back out of the image
   with `unsquashfs` equals the patched lib.
-- **Car test, three cases:** (1) two phones, AA icon → chooser → other phone
-  switches; (2) two phones, leave AA (Exit tile), AA icon → chooser → active
-  phone → back in AA, session not ended; (3) one phone, leave AA, AA icon → back
-  in AA.
+- **Car test, three cases, all passed** (owner, `patch_chooser` trial,
+  2026-11-24; no car log kept in the repo): (1) two phones, AA icon → chooser →
+  other phone switches; (2) two phones, leave AA (Exit tile), AA icon → chooser
+  → active phone → back in AA, session not ended; (3) one phone, leave AA, AA
+  icon → back in AA.
 - The owner sees an icon next to the active phone in the chooser, so the active
   row is marked (probably `ComDeviceSelect::setLightDevice`, which the home
   screen lib imports; not traced).

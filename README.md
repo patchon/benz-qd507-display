@@ -20,7 +20,7 @@ switches to it in about 7 seconds.
 > before you do anything, and try the [reversible route](#part-2--try-it-without-flashing-reversible)
 > first.
 
-**Status:** installed and working on our car. Switching between two phones,
+**Status:** installed and working on our car (since 2026-11-24). Switching between two phones,
 going back to the active phone through the chooser, and the single-phone case
 all behave as described below. An earlier one-byte version of the patch had a
 bug with a single phone ([details](#the-first-attempt-and-its-bug)); the patch
@@ -515,13 +515,17 @@ verified, rebooting
 
 > [!IMPORTANT]
 > Honest status: option A is unit-tested on a PC but has **not** been run on a
-> car. We flashed ours (the first version of the patch) with option B.
+> car. We flashed ours with option B, both the first version of the patch and
+> the one described here.
 
 *Option B, by hand over the remote shell.* This is what we did:
 
 1. Checked the md5 of both images on the display (`md5sum /tmp/sp/mnt/sda1/spapp_patched.img`).
 2. Loaded the script's functions into the shell (`GEMN_LIB=1 . /tmp/sp/mnt/sda1/gemn_auto.sh`).
 3. Did a dry run with `block_matches` over every block. Only block 155 differed.
+   Mind the last block: the image is 162 full 128 KiB blocks plus 106496 bytes,
+   so compare only those 106496 bytes of block 162, or it shows up as
+   different. `sync_blocks` gets this right by itself.
 4. Ran `sync_blocks /tmp/sp/mnt/sda1/spapp_patched.img /dev/mtdblock11 131072`.
 5. Checked the result independently with
    `nanddump -s $((155*131072)) -l 131072` (not `-o`: in BusyBox that *adds*
