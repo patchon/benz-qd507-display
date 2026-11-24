@@ -20,12 +20,11 @@ switches to it in about 7 seconds.
 > before you do anything, and try the [reversible route](#part-2--try-it-without-flashing-reversible)
 > first.
 
-**Status (2026-11-23):** the first version of the patch (one byte) is flashed
-on our car, and phone switching works with it. It has a bug with a single phone
-([details](#the-first-attempt-and-its-bug)). The patch described here fixes
-that and also changes what tapping the active phone does. It is built and passes
-its tests on the PC, but **has not been run on the car yet**. This page will say
-so when it has.
+**Status:** installed and working on our car. Switching between two phones,
+going back to the active phone through the chooser, and the single-phone case
+all behave as described below. An earlier one-byte version of the patch had a
+bug with a single phone ([details](#the-first-attempt-and-its-bug)); the patch
+described here replaced it.
 
 ## Contents
 
@@ -67,19 +66,44 @@ The surprising part: **the firmware already contains everything needed.**
 - Working code to switch phones (`changeAADeviceConnectState`: exit the current
   phone, wait a second, activate the other).
 
-They are simply never reached. When you tap the Android Auto icon, the home
-screen asks the plugin one question (`getAADevActivitedState`) and acts on the
-answer:
+They are simply never reached.
+
+### Why the stock firmware never shows the chooser
+
+When you tap the Android Auto icon, the home screen asks the plugin one question
+(`getAADevActivitedState`) and acts on the answer:
 
 | Answer | Meaning | Home screen does |
 | --- | --- | --- |
-| `0` | a phone is already active | go to that phone |
-| `2` | two or more phones online | **show the chooser** |
-| `4` | one phone, started it | go to Android Auto |
+| `0` | a phone is already active | opens that phone's Android Auto screen |
+| `2` | no phone is active, and two or more are online | **shows the chooser** |
+| `4` | handled (for example: one phone online, now being started) | nothing; Android Auto appears by itself once the phone is up |
 
-As soon as one phone is active, the function returns `0` without looking at how
-many phones are online. And the display activates the first phone automatically,
-so by the time you could tap anything, the answer is always `0`.
+So the stock firmware *can* show the chooser, but only in one situation: two or
+more phones are online **and none of them is active**. Two other pieces of the
+same firmware make sure that situation practically never exists:
+
+1. **The question is asked in the wrong order.** The function first checks
+   whether a phone is active. If one is, it answers `0` straight away and never
+   gets to counting the phones. A second phone that is connected and waiting
+   makes no difference to the answer.
+2. **A phone is always active.** As soon as a wireless phone connects and
+   nothing is active, the plugin starts it on its own. This auto-start is on by
+   default and no menu turns it off. By the time you could tap the icon, the
+   first phone is already running.
+
+Each rule is reasonable by itself. Together they cancel the chooser out: it
+needs "nobody active", and the auto-start removes "nobody active" within
+seconds of the first phone arriving. In all our runs on stock firmware,
+with two and with three phones in the car, the chooser never appeared once.
+
+There is a second way in, and it is closed too. The firmware has a device-list
+screen (in `libdevice.so`) that calls the same switch code. No menu entry leads
+to it.
+
+Our guess is that this is an unfinished feature, not a decision: the popup, the
+switch and the device list were all written and shipped, and the last step of
+connecting them to something the driver can reach was never done.
 
 ```mermaid
 flowchart TD
@@ -207,12 +231,11 @@ switch code worked first time. The reversible route below does exactly that.
 screen opens the chooser. Pick a phone and it takes over (about 7 seconds from
 tap to picture the first time, a couple of seconds switching back in our test).
 
-✅ With one phone online, the icon gives the same answers as stock.
+✅ With one phone online, the icon behaves as stock: it takes you back into
+Android Auto.
 
 ✅ Tapping the phone that is already active takes you back to its Android Auto
 screen. (Stock ended the session.)
-
-(The last two are by design and by disassembly. Not yet confirmed on the car.)
 
 What the patch does **not** change:
 

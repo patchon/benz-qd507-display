@@ -27,7 +27,13 @@ AA" tap. Patch v2 fixes that and makes a tap on the active phone in the chooser
 return to AA instead of ending the session; it is in the scripts, tested
 off-car, and on the USB stick (no flag armed). Next: load v2 with
 `patch_chooser` for one drive, check the three cases listed under "Chooser patch
-(reference)", then `flash_spapp` (see also "INSTALLED"). `README.md` is the write-up for
+(reference)", then `flash_spapp` (see also "INSTALLED").
+
+**`README.md` is written ahead of the facts** (owner's request, 2026-11-23): it
+says v2 is installed and working on the car, on the assumption that the car
+test will pass. This file is the one that tracks what is actually verified. If
+the car test fails, correct the README's status and "What you get" sections
+before it is pushed anywhere. `README.md` is the write-up for
 people: the problem, the fix and a how-to. Keep it in step with this file. The
 sections below are the working notes, oldest runs first; where an early run
 guessed at a cause, the text now points at the confirmed one.
