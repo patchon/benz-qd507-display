@@ -414,9 +414,9 @@ Good to know:
 - The `patch_chooser` file is renamed to `patch_chooser.done` when it is used,
   so the patch loads once. Create the empty file again for another drive.
 - With the stick in, the script also records diagnostics for 13 minutes. Those
-  logs contain phone names, Bluetooth addresses and the hotspot password. Do not
-  publish them. Keep the stick in until the car is off, so the stick's file
-  system is not damaged.
+  logs contain phone names, Bluetooth addresses and the hotspot password, and
+  can contain names from your phone's contacts. Do not publish them. Keep the
+  stick in until the car is off, so the stick's file system is not damaged.
 - If the Launcher fails to start, the display's own watchdog reboots it, and it
   comes back stock.
 
