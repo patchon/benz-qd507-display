@@ -555,8 +555,10 @@ active id; `indexOfDevId(id)` maps id↔row. `DeviceControl` in `libdevice.so`
 (the device activity, which has no menu entry) drives the same switch
 (`changeAADeviceConnectState` @0x18b24).
 
-**Switching without the patch:** disconnect phone A's Bluetooth on phone A; the
-display then auto-activates the single remaining phone.
+**Switching without the patch:** put phone A in flight mode and keep it there
+until phone B has connected and is up on AA; the display auto-activates the
+single remaining phone. Flight mode is how the owner does it (2026-11-29), and
+the README says the same.
 
 ## Chooser patch (reference)
 
